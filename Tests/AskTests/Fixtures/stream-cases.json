@@ -1,0 +1,614 @@
+{
+  "revision": "e3160aa",
+  "description": "人工构造的离线测试事件。部分刻意省略流式事件以检查容错，不能用来断言服务端一定产生该序列。",
+  "usage": "仅对进程内传输替身使用。每轮将 events 中各对象按 data 加冒号、空格、JSON 和两个换行编码，HTTP 200，text/event-stream。regenerate 与 edit-first 先准备一条已完成的问答。重试返回同组模拟事件，空暂停测试最多回放 repeat_up_to 轮，之后使用 then_events 以保证测试退出。",
+  "cases": [
+    {
+      "id": "blank-gpt",
+      "provider": "openai",
+      "action": "regenerate",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "output_text",
+                "text": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.delta",
+          "item_id": "a",
+          "delta": " \n\t  "
+        },
+        {
+          "type": "response.output_text.done",
+          "item_id": "a",
+          "text": " \n\t  "
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": " \n\t  "
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "a",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": " \n\t  "
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "completed 且旧答案消失。",
+      "expected": "回滚到原有完整问答并给出本次未生成有效正文的反馈，允许一次有上限的重试。"
+    },
+    {
+      "id": "blank-claude",
+      "provider": "claude",
+      "action": "regenerate",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "model": "test-claude"
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": " \n  "
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "observed": "completed 且旧答案消失。",
+      "expected": "回滚到原有完整问答并给出本次未生成有效正文的反馈，允许一次有上限的重试。"
+    },
+    {
+      "id": "blank-gemini",
+      "provider": "gemini",
+      "action": "regenerate",
+      "events": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": " \n  "
+                  }
+                ]
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "modelVersion": "test-gemini"
+        }
+      ],
+      "observed": "completed 且旧答案消失。",
+      "expected": "回滚到原有完整问答并给出本次未生成有效正文的反馈，允许一次有上限的重试。"
+    },
+    {
+      "id": "final-white-only",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "pt",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": " \n\t  "
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "全空白仍标记为成功。",
+      "expected": "按无可见回答处理。"
+    },
+    {
+      "id": "no-content",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": []
+          }
+        }
+      ],
+      "observed": "明确标为失败。",
+      "expected": "保留现有行为。"
+    },
+    {
+      "id": "completed-no-delta",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "output_text",
+                "text": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.done",
+          "item_id": "a",
+          "text": "second part of a complete reply"
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "second part of a complete reply"
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "a",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "second part of a complete reply"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "终态普通文字可以显示。",
+      "expected": "保留这一正例。"
+    },
+    {
+      "id": "refusal-no-delta",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "answer",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "refusal",
+                "refusal": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.refusal.done",
+          "item_id": "answer",
+          "refusal": "Cannot provide that answer"
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "answer",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "completed",
+            "content": [
+              {
+                "type": "refusal",
+                "refusal": "Cannot provide that answer"
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "answer",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "refusal",
+                    "refusal": "Cannot provide that answer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "被提示空回答。",
+      "expected": "显示终态中真实存在的拒绝说明。"
+    },
+    {
+      "id": "prelude-then-final",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "n",
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "not an answer"
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "n",
+                "role": "assistant",
+                "phase": "commentary",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "not an answer"
+                  }
+                ]
+              },
+              {
+                "type": "message",
+                "id": "a",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "second part of a complete reply"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "误报空回答。",
+      "expected": "显示完整最终正文，排除 commentary。"
+    },
+    {
+      "id": "partial-delta",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "output_text",
+                "text": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.delta",
+          "item_id": "a",
+          "delta": "second"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "a",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "second part of a complete reply"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "界面只显示 second，下一轮却带完整内容。",
+      "expected": "显示且回放完整正文，不能拼接重复。"
+    },
+    {
+      "id": "whitespace-before-final",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "output_text",
+                "text": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.delta",
+          "item_id": "a",
+          "delta": " \n\t  "
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "a",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "second part of a complete reply"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "observed": "界面无正文但下一轮带完整内容。",
+      "expected": "显示且回放完整正文。"
+    },
+    {
+      "id": "delta-without-output",
+      "provider": "openai",
+      "action": "new",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "a",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "output_text",
+                "text": ""
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.delta",
+          "item_id": "a",
+          "delta": "second"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": []
+          }
+        }
+      ],
+      "observed": "显示 second，追问请求没有该回答。",
+      "expected": "缺失可回放的输出项时保留可见文本。"
+    },
+    {
+      "id": "edit-rollback",
+      "provider": "openai",
+      "action": "edit-first",
+      "events": [
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": []
+          }
+        }
+      ],
+      "observed": "还原原回答，标题为失败编辑，Enter 新增一轮，⌘R 重发原问题。",
+      "expected": "恢复原版本和可识别的编辑稿，重试指向正确文本。"
+    },
+    {
+      "id": "paused-without-blocks",
+      "provider": "claude",
+      "action": "new",
+      "events": [
+        {
+          "type": "message_start",
+          "message": {
+            "model": "test-claude"
+          }
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "pause_turn"
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "observed": "连续给 9 轮空暂停后才送正常事件，收到 10 个请求。",
+      "expected": "没有进展时立刻停止或有很小的硬上限，允许人工重试。",
+      "repeat_up_to": 9,
+      "then_events": [
+        {
+          "type": "message_start",
+          "message": {
+            "model": "test-claude"
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "Claude fixture answer"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ]
+    }
+  ]
+}

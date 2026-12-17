@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ask:; style-src ask: 'unsafe-inline'; font-src ask:; img-src ask: data:;">
+<link rel="stylesheet" href="vendor/katex.min.css">
+<link rel="stylesheet" href="vendor/hljs-light.min.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="chat"><div id="turns"></div></main>
+<section id="history" hidden></section>
+<section id="settings" hidden></section>
+<div id="down" hidden><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 4v11M5 10.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+<script src="vendor/markdown-it.min.js"></script>
+<script src="vendor/katex.min.js"></script>
+<script src="vendor/katex-copy-tex.min.js"></script>
+<script src="vendor/highlight.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
