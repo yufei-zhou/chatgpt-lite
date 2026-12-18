@@ -42,8 +42,8 @@ final class ComposerView: NSView, NSTextViewDelegate {
     private let thumbSize: CGFloat = 56
     private let thumbGap: CGFloat = 8
     /// Space above the row of thumbnails, and between it and the text.
-    private let stripTop: CGFloat = 16
-    private let stripBottom: CGFloat = 11
+    private let stripTop: CGFloat = 12
+    private let stripBottom: CGFloat = 8
     private let maxLines: CGFloat = 9
     /// The switch sits as far from the bar's right edge as from its top and bottom in a one-line bar; the text
     /// always leaves its column free, so switching never rewraps what is typed.
