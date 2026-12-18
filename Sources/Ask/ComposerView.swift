@@ -183,10 +183,14 @@ final class ComposerView: NSView, NSTextViewDelegate {
         super.layout()
         let w = bounds.width
         let th = textHeight()
-        strip.frame = NSRect(x: hPad, y: stripTop, width: w - hPad * 2, height: thumbSize)
+        // The row reaches a little past the thumbnails above and to the right, where a remove button overhangs.
+        let over = ThumbView.overhang
+        let stripW = w - hPad * 2
+        strip.isHidden = !showsStrip
+        strip.frame = NSRect(x: hPad, y: stripTop - over, width: stripW + over, height: thumbSize + over)
         // More images than fit in a row close up and overlap rather than run off the edge.
         let n = CGFloat(thumbs.count)
-        let step = n > 1 ? min(thumbSize + thumbGap, (strip.frame.width - thumbSize) / (n - 1)) : 0
+        let step = n > 1 ? min(thumbSize + thumbGap, (stripW - thumbSize) / (n - 1)) : 0
         for (i, t) in thumbs.enumerated() {
             t.frame = NSRect(x: CGFloat(i) * step, y: 0, width: thumbSize, height: thumbSize)
         }
@@ -254,7 +258,8 @@ final class ComposerView: NSView, NSTextViewDelegate {
         let key = mode == .key
         keyField.isHidden = !key
         scroll.isHidden = key
-        strip.isHidden = mode != .chat
+        // Without images the row is not there at all: left in place it lies over the text and takes its clicks.
+        strip.isHidden = !showsStrip
         pill.isHidden = !showsPill
         if key { keyField.stringValue = "" }
         needsLayout = true
@@ -264,6 +269,19 @@ final class ComposerView: NSView, NSTextViewDelegate {
     func focus() {
         guard let w = window else { return }
         if mode == .key { w.makeFirstResponder(keyField) } else { w.makeFirstResponder(textView) }
+    }
+
+    /// The bar's own margins, around the text: a press there gives the text the keyboard, as a press on the text
+    /// does, and held and moved it moves the window. A plain click also puts the caret at the nearest place.
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {
+        focus()
+        guard let window else { return }
+        let from = window.frame.origin
+        window.performDrag(with: event)
+        guard window.frame.origin == from, mode != .key, !textView.hasMarkedText() else { return }
+        let i = textView.characterIndexForInsertion(at: textView.convert(event.locationInWindow, from: nil))
+        textView.setSelectedRange(NSRange(location: i, length: 0))
     }
 
     @objc private func keySubmitted() {
@@ -346,6 +364,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
             strip.addSubview(t)
             return t
         }
+        strip.isHidden = !showsStrip
         needsLayout = true
     }
 
@@ -370,6 +389,9 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
 final class ComposerTextView: NSTextView {
     weak var composer: ComposerView?
+
+    /// A press on the text is for the text (caret, selection), never for moving the window.
+    override var mouseDownCanMoveWindow: Bool { false }
     var placeholder = "Ask anything"
     var placeholderColor = NSColor.placeholderTextColor
 
@@ -430,11 +452,12 @@ final class ThumbView: NSView {
         self.ref = ref
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor(white: 0, alpha: 0.1).cgColor
+        // The picture is clipped to its rounded shape; the view is not, so the remove button can overhang.
+        layer?.masksToBounds = false
+        imageLayer.cornerRadius = 12
+        imageLayer.cornerCurve = .continuous
+        imageLayer.borderWidth = 0.5
+        imageLayer.borderColor = NSColor(white: 0, alpha: 0.1).cgColor
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         layer?.addSublayer(imageLayer)
@@ -455,11 +478,30 @@ final class ThumbView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// How far the remove button reaches past the thumbnail's top and right edges.
+    static let overhang: CGFloat = 3
+    private static let closeSize: CGFloat = 22
+
     override func layout() {
         super.layout()
         imageLayer.frame = bounds
-        close.frame = NSRect(x: bounds.width - 21, y: bounds.height - 21, width: 18, height: 18)
+        // On the corner itself: the pointer brought to the image's top right is on the button, which covers the
+        // rounded corner and a little beyond it.
+        let s = Self.closeSize, o = Self.overhang
+        close.frame = NSRect(x: bounds.width + o - s, y: bounds.height + o - s, width: s, height: s)
     }
+
+    /// The part of the remove button that overhangs is outside the view, where a click would otherwise miss it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if showsClose, let sv = superview, close.frame.contains(convert(point, from: sv)) { return close }
+        return super.hitTest(point)
+    }
+
+    /// The thumbnail with its button's overhang, in the row's coordinates.
+    var hotFrame: NSRect { showsClose ? frame.union(convert(close.frame, to: superview)) : frame }
+
+    /// A press on a thumbnail is a press on the bar (ComposerView.mouseDown).
+    override var mouseDownCanMoveWindow: Bool { false }
 
     /// The pointer is on it (the strip decides which thumbnail that is): its remove button shows.
     var showsClose = false { didSet { close.isHidden = !showsClose } }
@@ -497,13 +539,16 @@ final class ThumbStrip: NSView {
         tracking = t
     }
 
+    /// A press between thumbnails is a press on the bar (ComposerView.mouseDown).
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func mouseEntered(with event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
     override func mouseMoved(with event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { hovered = nil }
 
     /// The thumbnail at a point: the one in front stays while the point is on it; otherwise the topmost one there.
     func point(at p: NSPoint) {
-        if let h = hovered, h.superview === self, h.frame.contains(p) { return }
+        if let h = hovered, h.superview === self, h.hotFrame.contains(p) { return }
         hovered = subviews.reversed().compactMap { $0 as? ThumbView }.first { $0.frame.contains(p) }
     }
 }

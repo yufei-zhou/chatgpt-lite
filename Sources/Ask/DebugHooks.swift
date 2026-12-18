@@ -190,6 +190,27 @@ final class DebugHooks {
             done(["quitting": true])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { NSApp.terminate(nil) }
             return
+        case "click":
+            // A press and release of the mouse button at a point of the window (from its top left), delivered
+            // straight to the panel as a real click is; never posted system-wide, and the pointer stays put.
+            let p = NSPoint(x: cmd["x"] as? Double ?? 0, y: Double(c.panel.frame.height) - (cmd["y"] as? Double ?? 0))
+            let hit = c.panel.contentView?.hitTest(p)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: c.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                              pressure: type == .leftMouseDown ? 1 : 0) {
+                    if cmd["post"] as? Bool == true { NSApp.postEvent(e, atStart: false) } else { c.panel.sendEvent(e) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                MainActor.assumeIsolated {
+                    done(c.debugState().merging(["hit": hit.map { String(describing: type(of: $0)) } ?? "nil"]) { a, _ in a })
+                }
+            }
+            return
+        case "focusPage":
+            // As after a real click on the answer: the page has the keyboard.
+            c.panel.makeFirstResponder(c.transcript.webView)
         case "thumbPoint":
             // The pointer at a point of the thumbnail row (its own coordinates): which image is in front, and
             // whether a click there would hit that image's remove button.

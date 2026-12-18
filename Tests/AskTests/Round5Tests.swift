@@ -834,9 +834,11 @@ final class Round5SmallTests: XCTestCase {
         XCTAssertEqual(updates("gpt-6.2-sol"), 1)
     }
 
-    /// B3: with twelve images, each one's remove button can be clicked once the pointer is on that image.
+    /// B3: with twelve images, each one's remove button can be clicked once the pointer is on that image. The
+    /// button sits on the image's top right corner and reaches a little past it.
     @MainActor func testEveryThumbnailCanBeRemoved() {
-        let strip = ThumbStrip(frame: NSRect(x: 0, y: 0, width: 400, height: 56))
+        let over = ThumbView.overhang
+        let strip = ThumbStrip(frame: NSRect(x: 0, y: 0, width: 400 + over, height: 56 + over))
         let n = 12
         let step = (400 - 56) / CGFloat(n - 1)
         var thumbs: [ThumbView] = []
@@ -847,20 +849,40 @@ final class Round5SmallTests: XCTestCase {
             t.layoutSubtreeIfNeeded()
             thumbs.append(t)
         }
+        let side = 22
+        let from = 56 + over - CGFloat(side)
         for (i, t) in thumbs.enumerated() {
             // The pointer comes from outside onto the part of the image that shows, then moves to its button.
             strip.point(at: NSPoint(x: 200, y: 80))
             strip.point(at: NSPoint(x: t.frame.minX + min(step, 56) / 2, y: 28))
             XCTAssertTrue(strip.hovered === t, "image \(i)")
             var clickable = 0
-            for dx in 0..<18 { for dy in 0..<18 {
-                let p = NSPoint(x: t.frame.minX + 35 + CGFloat(dx) + 0.5, y: 35 + CGFloat(dy) + 0.5)
+            for dx in 0..<side { for dy in 0..<side {
+                let p = NSPoint(x: t.frame.minX + from + CGFloat(dx) + 0.5, y: from + CGFloat(dy) + 0.5)
                 strip.point(at: p)
                 if let hit = strip.hitTest(p), hit is NSButton, hit.superview === t { clickable += 1 }
             } }
-            XCTAssertEqual(clickable, 324, "image \(i): the whole button")
+            XCTAssertEqual(clickable, side * side, "image \(i): the whole button")
+            // The very corner of the image, where its rounding leaves nothing of the image itself.
+            let corner = NSPoint(x: t.frame.maxX - 0.5, y: 55.5)
+            strip.point(at: corner)
+            XCTAssertTrue(strip.hovered === t, "image \(i): still in front at its corner")
+            XCTAssertTrue(strip.hitTest(corner) is NSButton, "image \(i): the corner is the button")
         }
         strip.point(at: NSPoint(x: 399, y: 70))
         XCTAssertNil(strip.hovered)
+    }
+
+    /// Without images the row of thumbnails is not there: left in place it lay over the text and took its clicks,
+    /// so a click on the input could not give it the keyboard back.
+    @MainActor func testClickOnTheTextReachesTheText() {
+        let composer = ComposerView(frame: NSRect(x: 0, y: 0, width: 440, height: 56))
+        composer.layoutSubtreeIfNeeded()
+        // ComposerView is flipped: the one line of text is 18 down from the top.
+        let onText = NSPoint(x: 60, y: 26)
+        XCTAssertTrue(composer.hitTest(onText) === composer.textView)
+        XCTAssertTrue(composer.hitTest(NSPoint(x: 60, y: 50)) === composer, "the margin is the bar itself")
+        XCTAssertFalse(composer.mouseDownCanMoveWindow, "a press on the margin reaches mouseDown, which focuses the text")
+        XCTAssertFalse(composer.textView.mouseDownCanMoveWindow)
     }
 }

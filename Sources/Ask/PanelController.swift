@@ -433,9 +433,10 @@ final class PanelController: NSObject, NSWindowDelegate, ChatSessionDelegate {
         if e.keyCode == 53, mods.isEmpty { escape(); return true }
         if e.keyCode == 48, mods.subtracting(.shift).isEmpty, mode == .chat { toggleProvider(back: mods == .shift); return true }
 
-        // Typing while the transcript has focus goes to the composer.
+        // Typing while anything but the input has the keyboard (the answer after a click on it, or nothing at all)
+        // goes to the input.
         if mode == .chat, mods.subtracting(.shift).isEmpty, composer.mode != .key,
-           let fr = panel.firstResponder as? NSView, fr.isDescendant(of: transcript),
+           panel.firstResponder !== composer.textView,
            let c = e.characters?.unicodeScalars.first,
            !(0xF700...0xF8FF).contains(c.value), c.value >= 0x20, c.value != 0x7F {
             composer.focus()
@@ -1040,6 +1041,7 @@ final class PanelController: NSObject, NSWindowDelegate, ChatSessionDelegate {
         [
             "visible": panel.isVisible,
             "key": panel.isKeyWindow,
+            "firstResponder": panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nil",
             "frame": NSStringFromRect(panel.frame),
             "mode": "\(mode)",
             "composerMode": "\(composer.mode)",
