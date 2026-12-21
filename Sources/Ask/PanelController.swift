@@ -652,7 +652,7 @@ final class PanelController: NSObject, NSWindowDelegate, ChatSessionDelegate {
             "hasKey": Keychain.hasKey(.openai),
             "hasClaudeKey": Keychain.hasKey(.claude),
             "claudeModel": Settings.claudeModel,
-            "claudeModels": Self.menu(["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"], Settings.claudeModel, PromptBuilder.claudeDisplayName),
+            "claudeModels": Self.menu(Settings.claudeModels, Settings.claudeModel, PromptBuilder.claudeDisplayName),
             "hasGeminiKey": Keychain.hasKey(.gemini),
             "geminiModel": Settings.geminiModel,
             "geminiModels": Self.menu(["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"], Settings.geminiModel, PromptBuilder.geminiDisplayName),

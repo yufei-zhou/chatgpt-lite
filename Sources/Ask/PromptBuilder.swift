@@ -234,7 +234,7 @@ enum PromptBuilder {
         return (["GPT-" + (parts.first ?? "")] + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }).joined(separator: " ")
     }
 
-    /// "claude-opus-5-5" as people write it: "Claude Opus 5.5". Any other form of name is returned as it is.
+    /// "claude-opus-5-6" as people write it: "Claude Opus 5.6". Any other form of name is returned as it is.
     static func claudeDisplayName(_ model: String) -> String {
         guard let m = model.wholeMatch(of: #/claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?/#) else { return model }
         return "Claude \(m.1.capitalized) \(m.2)" + (m.3.map { ".\($0)" } ?? "")

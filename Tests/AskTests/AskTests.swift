@@ -230,6 +230,27 @@ final class ClaudeTests: XCTestCase {
         let plain = PromptBuilder.claudeRequestBody(for: c, model: "claude-haiku-5-5", effort: "low", style: "plain", webSearch: false)
         XCTAssertNil(plain["tools"])
         XCTAssertNil(plain["fallbacks"])
+        // Opus 5.6 and Sonnet 5.6 take the same request, fallback included.
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            let b = PromptBuilder.claudeRequestBody(for: c, model: model, effort: "medium", style: "plain", webSearch: false)
+            XCTAssertEqual(b["model"] as? String, model)
+            XCTAssertEqual((b["thinking"] as? [String: Any])?["type"] as? String, "adaptive")
+            XCTAssertEqual(b["fallbacks"] as? String, "default", model)
+        }
+    }
+
+    /// Opus and Sonnet 5.6 replace 5.5: they are what is offered, the default, and what a saved 5.5 choice means.
+    func testClaudeModelsAreCurrent() {
+        XCTAssertEqual(Settings.claudeModels, ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"])
+        XCTAssertEqual(Settings.currentClaudeModel(nil), "claude-opus-5-6")
+        XCTAssertEqual(Settings.currentClaudeModel(""), "claude-opus-5-6")
+        XCTAssertEqual(Settings.currentClaudeModel("claude-opus-5-5"), "claude-opus-5-6")
+        XCTAssertEqual(Settings.currentClaudeModel("claude-sonnet-5-5"), "claude-sonnet-5-6")
+        for kept in ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-6", "claude-opus-5"] {
+            XCTAssertEqual(Settings.currentClaudeModel(kept), kept)
+        }
+        XCTAssertEqual(PromptBuilder.claudeDisplayName("claude-opus-5-6"), "Claude Opus 5.6")
+        XCTAssertEqual(PromptBuilder.claudeDisplayName("claude-sonnet-5-6"), "Claude Sonnet 5.6")
     }
 
     func testModelNames() {

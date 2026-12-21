@@ -19,8 +19,15 @@ enum Settings {
         get { d.string(forKey: "model").flatMap { $0.isEmpty ? nil : $0 } ?? "gpt-6.2-sol" }
         set { d.set(newValue, forKey: "model") }
     }
+    /// The Claude models Settings offers; the first is the default.
+    static let claudeModels = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"]
+    /// A model chosen when it was the newest of its line counts as the one that replaced it in the menu.
+    static func currentClaudeModel(_ saved: String?) -> String {
+        guard let saved, !saved.isEmpty else { return claudeModels[0] }
+        return ["claude-opus-5-5": "claude-opus-5-6", "claude-sonnet-5-5": "claude-sonnet-5-6"][saved] ?? saved
+    }
     static var claudeModel: String {
-        get { d.string(forKey: "claudeModel").flatMap { $0.isEmpty ? nil : $0 } ?? "claude-opus-5-5" }
+        get { currentClaudeModel(d.string(forKey: "claudeModel")) }
         set { d.set(newValue, forKey: "claudeModel") }
     }
     static var geminiModel: String {

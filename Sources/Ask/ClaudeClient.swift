@@ -36,7 +36,7 @@ enum ClaudeClient {
 
     /// Models whose classifiers can decline a request and that accept the `fallbacks` parameter.
     static func supportsFallbacks(_ model: String) -> Bool {
-        ["claude-opus-5", "claude-fable-5-1", "claude-fable-5-2", "claude-sonnet-5-5"].contains { model.hasPrefix($0) }
+        ["claude-opus-5", "claude-fable-5-1", "claude-fable-5-2", "claude-sonnet-5-5", "claude-sonnet-5-6"].contains { model.hasPrefix($0) }
     }
 
     private static let session = Transport.session()
