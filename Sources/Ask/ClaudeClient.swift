@@ -114,7 +114,11 @@ struct ClaudeStreamParser {
             guard let i = ev["index"]?.int, let block = ev["content_block"]?.object else { break }
             blocks[i] = block
             let type = block["type"]?.string ?? ""
-            if type == "text" { return [.searching(false)] }
+            if type == "text" {
+                // Text the start of a block already carries is the block's first words: shown here, once.
+                guard let text = block["text"]?.string, !text.isEmpty else { return [.searching(false)] }
+                return [.searching(false)] + said(text)
+            }
             let links = flushLinks()
             afterOther = true
             if type == "server_tool_use" {
@@ -127,22 +131,9 @@ struct ClaudeStreamParser {
             defer { blocks[i] = block }
             switch delta["type"]?.string {
             case "text_delta":
-                guard var text = delta["text"]?.string, !text.isEmpty else { break }
+                guard let text = delta["text"]?.string, !text.isEmpty else { break }
                 block["text"] = .string((block["text"]?.string ?? "") + text)
-                if let links = pendingLinks {
-                    // A source is named after the full stop of the sentence it supports, as in ChatGPT's answers.
-                    pendingLinks = nil
-                    let cut = Self.sentenceEnd(text)
-                    let rest = text[cut...]
-                    // Words that follow the pill directly get the same space after it as there is before it.
-                    let gap = rest.first.map { !$0.isWhitespace && !$0.isPunctuation } == true ? " " : ""
-                    text = String(text[..<cut]) + " " + links + gap + String(rest)
-                }
-                // Text that picks up again after a search starts a new paragraph.
-                if afterOther, answered { text = "\n\n" + text }
-                afterOther = false
-                answered = true
-                return [.text(text)]
+                return said(text)
             case "thinking_delta":
                 block["thinking"] = .string((block["thinking"]?.string ?? "") + (delta["thinking"]?.string ?? ""))
             case "signature_delta":
@@ -187,6 +178,25 @@ struct ClaudeStreamParser {
             break
         }
         return []
+    }
+
+    /// More of the answer's text, as the window is to add it.
+    private mutating func said(_ more: String) -> [ClaudeEvent] {
+        var text = more
+        if let links = pendingLinks {
+            // A source is named after the full stop of the sentence it supports, as in ChatGPT's answers.
+            pendingLinks = nil
+            let cut = Self.sentenceEnd(text)
+            let rest = text[cut...]
+            // Words that follow the pill directly get the same space after it as there is before it.
+            let gap = rest.first.map { !$0.isWhitespace && !$0.isPunctuation } == true ? " " : ""
+            text = String(text[..<cut]) + " " + links + gap + String(rest)
+        }
+        // Text that picks up again after a search starts a new paragraph.
+        if afterOther, answered { text = "\n\n" + text }
+        afterOther = false
+        answered = true
+        return [.text(text)]
     }
 
     private mutating func flushLinks() -> [ClaudeEvent] {

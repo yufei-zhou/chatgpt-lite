@@ -105,6 +105,10 @@ body {
   object-fit: cover; background: var(--bubble); cursor: zoom-in;
 }
 .user .images.many img { width: 96px; height: 96px; }
+.user .images .missing {
+  display: flex; align-items: center; justify-content: center; box-sizing: border-box; max-width: 240px; max-height: 180px;
+  border-radius: 14px; background: var(--bubble); color: var(--error); cursor: default;
+}
 .user .bubble {
   background: var(--bubble); border-radius: 16px; padding: 7px 14px 8px; line-height: 1.45;
   white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; cursor: text;
@@ -214,6 +218,16 @@ html.in-strip, html.in-strip * { cursor: default !important; }
 .h-empty { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding-bottom: 6px;
   color: var(--fg-meta); pointer-events: none; -webkit-user-select: none; }
 .h-date { flex: none; font-size: 12px; color: var(--fg-meta); font-variant-numeric: tabular-nums; }
+/* A chat whose latest version is not on disk yet: a mark before its date. */
+.h-unsaved { display: inline-block; margin-right: 5px; color: var(--error); vertical-align: -1px; }
+.h-unsaved svg { display: block; }
+/* A row that could not be opened or deleted says so on its second line. */
+.h-row.failed .h-preview { display: none; }
+.h-problem { font-size: 12.5px; line-height: 1.4; margin-top: 1px; color: var(--error); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h-retry { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+/* More chats than rows: how many are listed, of how many. */
+.h-more { padding: 12px 10px 0; text-align: center; font-size: 12px; color: var(--fg-meta); font-variant-numeric: tabular-nums;
+  cursor: default; -webkit-user-select: none; }
 
 /* ---------- Settings ---------- */
 /* Corners are concentric, each radius the one outside it less the gap between them: the window's 28, then 12 in

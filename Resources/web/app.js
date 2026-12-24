@@ -5,6 +5,8 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------------------------------------------------------------- Markdown
+  // The height of the strip along the window's top where a press moves the window. The app gives it (DragStrip).
+  const STRIP = window.AskStrip || 20;
   const md = window.markdownit({ html: false, linkify: true, breaks: true, typographer: false });
   md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 
@@ -384,14 +386,34 @@
     chatY: -1,
     dirty: new Set(),
     raf: false,
+    // The question being edited in the input box, if any.
+    editing: null,
   };
   const turnsEl = $('turns'), chatEl = $('chat'), down = $('down');
+
+  function markEditing() {
+    for (const rec of S.turns.values()) rec.el.classList.toggle('editing', rec.id === S.editing);
+  }
 
   function imageSize(im, many) {
     if (many) return [96, 96];
     const w = im.width || 240, h = im.height || 180;
     const s = Math.min(1, 240 / w, 180 / h);
     return [Math.max(24, Math.round(w * s)), Math.max(24, Math.round(h * s))];
+  }
+
+  // A picture whose file is gone is drawn as missing, at its size, rather than as an empty box (or, loaded before
+  // the file went, as if it were still there).
+  function markGone(img) {
+    const gone = document.createElement('div');
+    gone.className = 'missing';
+    gone.style.width = img.width + 'px';
+    gone.style.height = img.height + 'px';
+    gone.title = "This image can't be read";
+    gone.setAttribute('role', 'img');
+    gone.setAttribute('aria-label', "Image can't be read");
+    gone.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.6 18.2 17H1.8L10 2.6Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 8v4.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="14.6" r="1" fill="currentColor"/></svg>';
+    img.replaceWith(gone);
   }
 
   function buildTurn(t) {
@@ -412,6 +434,7 @@
         img.src = 'ask://image/' + encodeURIComponent(im.id);
         img.dataset.image = im.id;
         img.draggable = false;
+        img.addEventListener('error', () => markGone(img), { once: true });
         box.appendChild(img);
       }
       u.appendChild(box);
@@ -609,13 +632,25 @@
       if (atBottom()) S.follow = true;
       else if (window.scrollY < S.auto - 3) S.follow = false;
     }
+    // Near the end of a history that has more rows to give: they are asked for before the end is reached.
+    if (S.mode === 'history' && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 400) moreHistory();
     updateDown();
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => { if (S.mode === 'chat') post({ type: 'scroll', y: chatScrollY() }); }, 250);
   }, { passive: true });
-  // Scrolling up, however little, means "let me read": stop following at once.
+  // A list inside the page that scrolls up and down on its own (the sources) and holds the element.
+  function innerList(el) {
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+    }
+    return null;
+  }
+  // Scrolling the conversation up, however little, means "let me read": stop following at once. Over a list of
+  // its own the wheel moves that list; should the conversation move after all, its own scrolling says so above.
   window.addEventListener('wheel', (e) => {
-    if (S.mode === 'chat' && e.deltaY < 0 && window.scrollY > 0) { S.follow = false; updateDown(); }
+    if (S.mode !== 'chat' || e.deltaY >= 0 || window.scrollY <= 0 || innerList(e.target)) return;
+    S.follow = false;
+    updateDown();
   }, { passive: true });
 
   down.addEventListener('click', () => { S.follow = true; glide(); updateDown(); });
@@ -644,17 +679,19 @@
     }
     document.body.appendChild(sourcesEl);
     // Below the source if it fits there, else on whichever side has more room, never past the window's edges:
-    // a long list gets the room there is and scrolls inside.
+    // a long list gets the room there is and scrolls inside. Its top stays clear of the strip along the window's
+    // top, where a press moves the window instead of reaching a link.
     const r = pill.getBoundingClientRect();
     const w = sourcesEl.offsetWidth;
     const left = Math.min(Math.max(8, r.left + window.scrollX), document.documentElement.clientWidth - w - 8);
-    const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
+    const top = STRIP + 4;
+    const below = window.innerHeight - Math.max(r.bottom + 4, top) - 8, above = r.top - 4 - top;
     const h = sourcesEl.offsetHeight;
     const down = h <= below || below >= above;
     sourcesEl.style.maxHeight = Math.max(60, down ? below : above) + 'px';
     const shown = sourcesEl.offsetHeight;
     sourcesEl.style.left = left + 'px';
-    sourcesEl.style.top = (down ? r.bottom + 4 : r.top - shown - 4) + window.scrollY + 'px';
+    sourcesEl.style.top = Math.max(top, down ? r.bottom + 4 : r.top - shown - 4) + window.scrollY + 'px';
   }
   window.addEventListener('scroll', closeSources, { passive: true });
   window.addEventListener('resize', closeSources);
@@ -686,6 +723,12 @@
     if (img) { post({ type: 'image', id: img.dataset.image }); return; }
     const a = e.target.closest('a[href]');
     if (a) { e.preventDefault(); post({ type: 'open', url: a.href }); return; }
+    if (e.target.closest('.h-more')) { moreHistory(true); return; }
+    const again = e.target.closest('.h-retry');
+    if (again) {
+      post({ type: 'historyRetry', id: again.closest('.h-row').dataset.id, action: again.dataset.action, gen: S.historyGen });
+      return;
+    }
     const row = e.target.closest('.h-row');
     if (row) { post({ type: 'historyOpen', id: row.dataset.id, gen: S.historyGen }); }
   });
@@ -703,7 +746,6 @@
     post({ type: 'historyHover', id: row.dataset.id, gen: S.historyGen });
   });
   // The window's top edge is a drag strip the app lays over the page (DragStrip): an arrow there, not a text cursor.
-  const STRIP = 20;
   document.addEventListener('mousemove', (e) => {
     document.documentElement.classList.toggle('in-strip', e.clientY < STRIP);
   }, true);
@@ -929,6 +971,89 @@
     $('hk-perm').hidden = !st.permission;
   }
 
+  /// Adds rows to the history, each day under its heading, and then the line that says there are more.
+  /// To a screen reader each day is a list under a heading. A row's title is what is pressed to open its chat, and
+  /// it is the title that says which row is selected (historySelect): the row itself only holds things, among them
+  /// "Try again", which a row that was itself the thing to press would hide.
+  /// The page says what things are; what happens (the keys moved to another row, a search found this many, a chat
+  /// could not be opened) the app says itself, once, since the keyboard is in its search box and not in this page.
+  function addHistoryRows(items, total) {
+    const root = $('history');
+    const old = root.querySelector('.h-more');
+    if (old) old.remove();
+    for (const it of items) {
+      if (it.group !== S.historyGroup || !S.historyDay) {
+        S.historyGroup = it.group;
+        const g = document.createElement('div');
+        g.className = 'h-group';
+        g.setAttribute('role', 'heading');
+        g.setAttribute('aria-level', '2');
+        g.textContent = it.group;
+        S.historyDay = document.createElement('div');
+        S.historyDay.className = 'h-day';
+        S.historyDay.setAttribute('role', 'list');
+        S.historyDay.setAttribute('aria-label', it.group);
+        root.append(g, S.historyDay);
+      }
+      const r = document.createElement('div');
+      r.className = 'h-row';
+      r.setAttribute('role', 'listitem');
+      r.dataset.id = it.id;
+      const main = document.createElement('div');
+      main.className = 'h-main';
+      const title = document.createElement('div');
+      title.className = 'h-title';
+      title.setAttribute('role', 'button');
+      title.textContent = it.title;
+      main.appendChild(title);
+      if (it.preview) {
+        const p = document.createElement('div');
+        p.className = 'h-preview';
+        p.textContent = it.preview;
+        main.appendChild(p);
+      }
+      const date = document.createElement('div');
+      date.className = 'h-date';
+      date.textContent = it.date;
+      r.append(main, date);
+      if (it.unsaved) markUnsaved(r, true);
+      S.historyDay.appendChild(r);
+    }
+    // More chats than rows: how many are listed, of how many. Scrolling to the end, the Down key on the last row or
+    // a click on the line brings the next ones.
+    const shown = root.querySelectorAll('.h-row').length;
+    S.historyMore = total > shown;
+    S.historyAsked = false;
+    if (!S.historyMore) return;
+    const more = document.createElement('div');
+    more.className = 'h-more';
+    more.textContent = shown.toLocaleString('en-US') + ' of ' + total.toLocaleString('en-US');
+    more.setAttribute('role', 'button');
+    more.setAttribute('aria-label', 'Show more chats: ' + more.textContent);
+    root.appendChild(more);
+  }
+  /// `pressed`: the line under the rows was pressed (the app then says what came); otherwise the list was scrolled
+  /// near its end.
+  function moreHistory(pressed) {
+    if (S.mode !== 'history' || !S.historyMore || S.historyAsked) return;
+    S.historyAsked = true;
+    post({ type: 'historyMore', gen: S.historyGen, pressed: !!pressed });
+  }
+  /// The mark, before a row's date, of a chat whose latest version is not on disk yet.
+  function markUnsaved(row, on) {
+    const date = row.querySelector('.h-date');
+    const mark = date.querySelector('.h-unsaved');
+    if (!on) { if (mark) mark.remove(); return; }
+    if (mark) return;
+    const m = document.createElement('span');
+    m.className = 'h-unsaved';
+    m.setAttribute('role', 'img');
+    m.setAttribute('aria-label', 'Not saved yet');
+    m.title = 'Not saved yet';
+    m.innerHTML = ICON.warning;
+    date.prepend(m);
+  }
+
   // ---------------------------------------------------------------- Native API
   window.Ask = {
     load(data) {
@@ -945,7 +1070,7 @@
         turnsEl.appendChild(rec.el);
         paint(rec);
       }
-      if (data.editing) this.setEditing(data.editing);
+      this.setEditing(data.editing || null);
       if (S.mode === 'chat') restoreChat(data.scrollY);
     },
 
@@ -965,6 +1090,7 @@
         turnsEl.appendChild(rec.el);
       }
       S.turns.set(t.id, rec);
+      markEditing();
       applyTurn(rec, t, true);
       rec.searching = false;
       paint(rec);
@@ -972,6 +1098,11 @@
       S.follow = true;
       S.auto = window.scrollY;
       layoutChanged();
+    },
+
+    /// Pictures whose files could not be read when a question was sent: the page stops showing its own copy of them.
+    imagesGone(ids) {
+      for (const img of turnsEl.querySelectorAll('img[data-image]')) if (ids.includes(img.dataset.image)) markGone(img);
     },
 
     append(id, delta) {
@@ -998,6 +1129,20 @@
       schedule(rec);
     },
 
+    /// The first try came to nothing and the question is being asked once more: the answer starts from nothing,
+    /// without the sources or the mark of a search the first try left.
+    startOver(id) {
+      const rec = S.turns.get(id);
+      if (!rec) return;
+      rec.text = '';
+      rec.shown = 0;
+      rec.cites = new Set();
+      rec.titles = {};
+      rec.searching = false;
+      rec.painted = null;
+      schedule(rec);
+    },
+
     cite(id, c) {
       const rec = S.turns.get(id);
       if (!rec) return;
@@ -1016,15 +1161,20 @@
         rec.el.replaceWith(fresh.el);
         rec = fresh;
         S.turns.set(t.id, rec);
+        markEditing();
       }
       applyTurn(rec, t, !!t.restored);
-      rec.transient = !!t.restored && !!t.error;
+      // A remark for this moment only (the earlier answer is back; a picture was missing): the next question takes it away.
+      rec.transient = !!t.error && (!!t.restored || !!t.passing);
       rec.searching = false;
       schedule(rec);
     },
 
+    /// The question being edited in the input box (null: none). The mark stays with the question when it is drawn
+    /// afresh (answered again, or put back after an edit that failed).
     setEditing(id) {
-      for (const rec of S.turns.values()) rec.el.classList.toggle('editing', rec.id === id);
+      S.editing = id || null;
+      markEditing();
     },
 
     showChat() {
@@ -1033,62 +1183,77 @@
       restoreChat(S.chatY);
     },
 
-    /// `searching`: the list answers a search, so an empty one says nothing matched.
-    showHistory(items, sel, keepScroll, gen, searching) {
+    /// `searching`: the list answers a search, so an empty one says nothing matched (and otherwise that there are
+    /// no chats yet). `total`: how many chats there are when `items` is only the first of them. `still`: the list
+    /// was drawn again because a chat changed, and is not scrolled to the selected row (`sel` -1: none is).
+    showHistory(items, sel, keepScroll, gen, searching, total, still) {
       leaveChat();
       const y = S.mode === 'history' ? window.scrollY : 0;
       setMode('history');
       S.historyGen = gen;
+      S.historyGroup = null;
+      S.historyDay = null;
       const root = $('history');
       root.innerHTML = '';
       root.classList.remove('pending');
-      let group = null;
-      for (const it of items) {
-        if (it.group !== group) {
-          group = it.group;
-          const g = document.createElement('div');
-          g.className = 'h-group';
-          g.textContent = group;
-          root.appendChild(g);
-        }
-        const r = document.createElement('div');
-        r.className = 'h-row';
-        r.dataset.id = it.id;
-        const main = document.createElement('div');
-        main.className = 'h-main';
-        const title = document.createElement('div');
-        title.className = 'h-title';
-        title.textContent = it.title;
-        main.appendChild(title);
-        if (it.preview) {
-          const p = document.createElement('div');
-          p.className = 'h-preview';
-          p.textContent = it.preview;
-          main.appendChild(p);
-        }
-        const date = document.createElement('div');
-        date.className = 'h-date';
-        date.textContent = it.date;
-        r.append(main, date);
-        root.appendChild(r);
-      }
-      if (!items.length && searching) {
+      root.removeAttribute('aria-busy');
+      addHistoryRows(items, total);
+      if (!items.length) {
         const none = document.createElement('div');
         none.className = 'h-empty';
-        none.textContent = 'No matches';
+        none.textContent = searching ? 'No matches' : 'No chats yet';
         root.appendChild(none);
       }
       window.scrollTo(0, keepScroll ? y : 0);
-      this.historySelect(sel);
+      this.historySelect(sel, still ? false : undefined);
+    },
+
+    /// The next rows of the same list, under the ones there.
+    historyMore(items, total, gen) {
+      if (S.mode === 'history' && gen === S.historyGen) addHistoryRows(items, total);
+    },
+
+    /// Which of the chats listed have a version that could not be written to disk yet.
+    historyUnsaved(ids) {
+      for (const row of $('history').querySelectorAll('.h-row')) markUnsaved(row, ids.includes(row.dataset.id));
+    },
+
+    /// A chat could not be opened or moved to the Trash: its row says so where its second line was, with a way to
+    /// try again. One row at a time; a list drawn afresh starts without.
+    historyProblem(id, text, action) {
+      const root = $('history');
+      for (const old of root.querySelectorAll('.h-problem')) {
+        old.closest('.h-row').classList.remove('failed');
+        old.remove();
+      }
+      const row = Array.from(root.querySelectorAll('.h-row')).find((r) => r.dataset.id === id);
+      if (!row) return;
+      const p = document.createElement('div');
+      p.className = 'h-problem';
+      const again = document.createElement('span');
+      again.className = 'h-retry';
+      again.setAttribute('role', 'button');
+      again.dataset.action = action;
+      again.textContent = 'Try again';
+      p.append(text + ' ', again);
+      row.classList.add('failed');
+      row.querySelector('.h-main').appendChild(p);
     },
 
     /// A search is under way: the list on screen is the previous one, dimmed if the wait is noticeable.
-    historyPending(on) { $('history').classList.toggle('pending', !!on); },
+    historyPending(on) {
+      const root = $('history');
+      root.classList.toggle('pending', !!on);
+      if (on) root.setAttribute('aria-busy', 'true'); else root.removeAttribute('aria-busy');
+    },
 
     /// Draws the selection the app keeps; `scroll` false for a row the pointer is on, which is in view already.
     historySelect(i, scroll) {
       const rows = $('history').querySelectorAll('.h-row');
       for (let k = 0; k < rows.length; k++) rows[k].classList.toggle('sel', k === i);
+      // What the highlight shows, said for those who can't see it (one row at most; none when none is selected).
+      for (const was of $('history').querySelectorAll('.h-title[aria-current]')) was.removeAttribute('aria-current');
+      if (rows[i]) rows[i].querySelector('.h-title').setAttribute('aria-current', 'true');
       if (scroll === false) return;
       if (i <= 0) window.scrollTo(0, 0);
       else if (rows[i]) rows[i].scrollIntoView({ block: 'nearest' });

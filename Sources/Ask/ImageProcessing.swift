@@ -15,6 +15,29 @@ enum ImageProcessing {
         var height: Int
     }
 
+    /// What the services take as it is.
+    private static let sendableKinds: [String: String] = [
+        UTType.png.identifier: "image/png", UTType.jpeg.identifier: "image/jpeg",
+        UTType.webP.identifier: "image/webp", UTType.gif.identifier: "image/gif",
+    ]
+
+    /// The kind of picture these bytes are ("image/png"…), if they are one that can be sent as it is: one of the
+    /// four kinds the services take, with at least one image in it whose size in pixels can be read. Nil for
+    /// anything else: text, an empty file, a file that begins as a picture and stops before its data.
+    ///
+    /// This is what the system makes of the bytes, and so what a thumbnail of them shows. A picture cut off inside
+    /// its data still passes (the system draws as much as there is); whether a service takes that is its answer.
+    static func sendableKind(_ data: Data) -> String? {
+        guard !data.isEmpty, let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(src) as String?, let mime = sendableKinds[type],
+              CGImageSourceGetCount(src) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
+        else { return nil }
+        return mime
+    }
+
     static func process(_ data: Data) -> Result? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(src) as String?,
@@ -73,7 +96,8 @@ enum ImageProcessing {
             .urlReadingFileURLsOnly: true,
             .urlReadingContentsConformToTypes: [UTType.image.identifier],
         ]) as? [URL], !urls.isEmpty {
-            return urls.compactMap { try? Data(contentsOf: $0) }
+            // A file that can't be read stays in the list, as one that failed (no bytes), rather than drop out of it.
+            return urls.map { (try? Data(contentsOf: $0)) ?? Data() }
         }
         if pb.types?.contains(.string) == true { return [] }
         let preferred: [NSPasteboard.PasteboardType] = [

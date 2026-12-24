@@ -104,13 +104,21 @@ enum PromptBuilder {
         ])
     }
 
-    static func userMessage(text: String, images: [ImageRef]) -> JSONValue {
+    /// Stands in an earlier question where a picture was attached that can no longer be read, so the model knows
+    /// there was one (its own earlier answer may speak of it). A question being asked now is never sent like this:
+    /// it is held back until the picture is taken off or attached again.
+    static let missingImage = "[An image was attached here. Its file can no longer be read.]"
+
+    static func userMessage(text: String, images: [ImageRef], store: Store = .shared) -> JSONValue {
         var parts: [JSONValue] = []
         for img in images {
-            guard let data = Store.shared.imageData(img) else { continue }
+            guard let (data, mime) = store.sendableImage(img) else {
+                parts.append(.object(["type": .string("input_text"), "text": .string(missingImage)]))
+                continue
+            }
             parts.append(.object([
                 "type": .string("input_image"),
-                "image_url": .string("data:\(img.mime);base64," + data.base64EncodedString()),
+                "image_url": .string("data:\(mime);base64," + data.base64EncodedString()),
                 "detail": .string("auto"),
             ]))
         }
@@ -147,8 +155,8 @@ enum PromptBuilder {
     }
 
     /// Items a finished turn contributes to later requests. Completed turns replay their raw output exactly.
-    static func replayItems(_ t: Turn) -> [JSONValue] {
-        let question = t.preItems + [userMessage(text: t.userText, images: t.images)]
+    static func replayItems(_ t: Turn, store: Store = .shared) -> [JSONValue] {
+        let question = t.preItems + [userMessage(text: t.userText, images: t.images, store: store)]
         if t.answeredBy != .openai {
             // Another model's answers go back as plain text, introduced as someone else's.
             return ChatSession.blank(t.answer) ? t.preItems : question + [developerMessage(noteForChatGPT(about: t.answeredBy)), assistantMessage(replayText(t))]
@@ -169,17 +177,17 @@ enum PromptBuilder {
     }
 
     /// The complete request body for answering the last turn of `c`.
-    static func requestBody(for c: Conversation, webSearch: Bool) -> [String: Any] {
+    static func requestBody(for c: Conversation, webSearch: Bool, store: Store = .shared) -> [String: Any] {
         var input: [JSONValue] = []
         if !c.developerPrompt.isEmpty { input.append(developerMessage(withAbout(c.developerPrompt))) }
         // A model without reasoning (Instant) is not told about reasoning settings made earlier in the chat; they
         // stay in the conversation and count again if it goes back to a reasoning model.
         let reasons = !c.model.hasPrefix("chat-")
         let keep: (JSONValue) -> Bool = { reasons || $0["type"]?.string != "configuration_update" }
-        for t in c.turns.dropLast() { input += replayItems(t).filter(keep) }
+        for t in c.turns.dropLast() { input += replayItems(t, store: store).filter(keep) }
         if let last = c.turns.last {
             input += last.preItems.filter(keep)
-            input.append(userMessage(text: last.userText, images: last.images))
+            input.append(userMessage(text: last.userText, images: last.images, store: store))
         }
 
         var tool: [String: Any] = ["type": "web_search"]
@@ -240,13 +248,16 @@ enum PromptBuilder {
         return "Claude \(m.1.capitalized) \(m.2)" + (m.3.map { ".\($0)" } ?? "")
     }
 
-    static func claudeUserMessage(text: String, images: [ImageRef]) -> JSONValue {
+    static func claudeUserMessage(text: String, images: [ImageRef], store: Store = .shared) -> JSONValue {
         var parts: [JSONValue] = []
         for img in images {
-            guard let data = Store.shared.imageData(img) else { continue }
+            guard let (data, mime) = store.sendableImage(img) else {
+                parts.append(.object(["type": .string("text"), "text": .string(missingImage)]))
+                continue
+            }
             parts.append(.object([
                 "type": .string("image"),
-                "source": .object(["type": .string("base64"), "media_type": .string(img.mime), "data": .string(data.base64EncodedString())]),
+                "source": .object(["type": .string("base64"), "media_type": .string(mime), "data": .string(data.base64EncodedString())]),
             ]))
         }
         if !text.isEmpty || parts.isEmpty {
@@ -257,21 +268,22 @@ enum PromptBuilder {
 
     /// The conversation as Claude reads it: every answered question with its answer as plain text, whoever wrote
     /// it, then the question to answer. An answer of another model's is introduced as such.
-    static func claudeMessages(for c: Conversation) -> [JSONValue] {
+    static func claudeMessages(for c: Conversation, store: Store = .shared) -> [JSONValue] {
         var messages: [JSONValue] = []
         for t in c.turns.dropLast() where !t.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            messages.append(claudeUserMessage(text: t.userText, images: t.images))
+            messages.append(claudeUserMessage(text: t.userText, images: t.images, store: store))
             if t.answeredBy != .claude {
                 messages.append(.object(["role": .string("system"), "content": .string(noteForClaude(about: t.answeredBy))]))
             }
             messages.append(.object(["role": .string("assistant"), "content": .string(replayText(t))]))
         }
-        if let last = c.turns.last { messages.append(claudeUserMessage(text: last.userText, images: last.images)) }
+        if let last = c.turns.last { messages.append(claudeUserMessage(text: last.userText, images: last.images, store: store)) }
         return messages
     }
 
     /// The complete Messages API request for answering the last turn of `c` with Claude.
-    static func claudeRequestBody(for c: Conversation, model: String, effort: String, style: String, webSearch: Bool) -> [String: Any] {
+    static func claudeRequestBody(for c: Conversation, model: String, effort: String, style: String, webSearch: Bool,
+                                  store: Store = .shared) -> [String: Any] {
         var body: [String: Any] = [
             "model": model,
             "max_tokens": 64000,
@@ -280,7 +292,7 @@ enum PromptBuilder {
             "output_config": ["effort": effort],
             // Caches everything up to the newest question, so a follow-up only pays for what is new.
             "cache_control": ["type": "ephemeral"],
-            "messages": claudeMessages(for: c).map { $0.any },
+            "messages": claudeMessages(for: c, store: store).map { $0.any },
         ]
         let system = claudePrompt(style: style, model: model)
         // The prompt is the same in every chat, so it is cached on its own: a new chat within a few minutes reads it back.
@@ -326,11 +338,14 @@ enum PromptBuilder {
         effort == "high" ? "medium" : "low"
     }
 
-    static func geminiUserContent(text: String, images: [ImageRef], note: String? = nil) -> JSONValue {
+    static func geminiUserContent(text: String, images: [ImageRef], note: String? = nil, store: Store = .shared) -> JSONValue {
         var parts: [JSONValue] = []
         for img in images {
-            guard let data = Store.shared.imageData(img) else { continue }
-            parts.append(.object(["inlineData": .object(["mimeType": .string(img.mime), "data": .string(data.base64EncodedString())])]))
+            guard let (data, mime) = store.sendableImage(img) else {
+                parts.append(.object(["text": .string(missingImage)]))
+                continue
+            }
+            parts.append(.object(["inlineData": .object(["mimeType": .string(mime), "data": .string(data.base64EncodedString())])]))
         }
         if !text.isEmpty || parts.isEmpty { parts.append(.object(["text": .string(text.isEmpty ? "(no text)" : text)])) }
         if let note { parts.append(.object(["text": .string(note)])) }
@@ -338,20 +353,21 @@ enum PromptBuilder {
     }
 
     /// The conversation as Gemini reads it: user and model in turn, every answer as plain text whoever wrote it.
-    static func geminiContents(for c: Conversation) -> [JSONValue] {
+    static func geminiContents(for c: Conversation, store: Store = .shared) -> [JSONValue] {
         var contents: [JSONValue] = []
         for t in c.turns.dropLast() where !t.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            contents.append(geminiUserContent(text: t.userText, images: t.images, note: t.answeredBy == .gemini ? nil : noteForGemini(about: t.answeredBy)))
+            contents.append(geminiUserContent(text: t.userText, images: t.images, note: t.answeredBy == .gemini ? nil : noteForGemini(about: t.answeredBy), store: store))
             contents.append(.object(["role": .string("model"), "parts": .array([.object(["text": .string(replayText(t))])])]))
         }
-        if let last = c.turns.last { contents.append(geminiUserContent(text: last.userText, images: last.images)) }
+        if let last = c.turns.last { contents.append(geminiUserContent(text: last.userText, images: last.images, store: store)) }
         return contents
     }
 
     /// The complete generateContent request for answering the last turn of `c` with Gemini. Nothing is said about
     /// caching: Gemini reuses an unchanged beginning of a request by itself.
-    static func geminiRequestBody(for c: Conversation, model: String, effort: String, style: String, webSearch: Bool) -> [String: Any] {
-        var body: [String: Any] = ["contents": geminiContents(for: c).map { $0.any }]
+    static func geminiRequestBody(for c: Conversation, model: String, effort: String, style: String, webSearch: Bool,
+                                  store: Store = .shared) -> [String: Any] {
+        var body: [String: Any] = ["contents": geminiContents(for: c, store: store).map { $0.any }]
         let system = geminiPrompt(style: style, model: model)
         if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system]]] }
         if webSearch { body["tools"] = [["googleSearch": [String: Any]()]] }

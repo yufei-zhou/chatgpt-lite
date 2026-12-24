@@ -12,10 +12,16 @@ final class TranscriptView: NSView, WKScriptMessageHandler, WKNavigationDelegate
     static let fadeHeight: CGFloat = 16
 
     var onMessage: ((String, [String: Any]) -> Void)?
+    private let files = AskSchemeHandler()
+    /// Where the page's pictures (ask://image/…) are read from.
+    var store: Store {
+        get { files.store ?? .shared }
+        set { files.store = newValue }
+    }
 
     override init(frame: NSRect) {
         let cfg = WKWebViewConfiguration()
-        cfg.setURLSchemeHandler(AskSchemeHandler(), forURLScheme: "ask")
+        cfg.setURLSchemeHandler(files, forURLScheme: "ask")
         cfg.suppressesIncrementalRendering = false
         cfg.preferences.isTextInteractionEnabled = true
         let ucc = WKUserContentController()
@@ -24,6 +30,8 @@ final class TranscriptView: NSView, WKScriptMessageHandler, WKNavigationDelegate
         super.init(frame: frame)
 
         ucc.add(WeakMessageHandler(self), name: "ask")
+        // The page keeps its own things clear of the strip along the top; it has the height from here.
+        ucc.addUserScript(WKUserScript(source: "window.AskStrip = \(Int(DragStrip.height));", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = .clear
         webView.allowsMagnification = false
@@ -122,7 +130,7 @@ final class DragWebView: WKWebView {
 /// pointer here, so it is the page that shows an arrow over this strip (app.js, `in-strip`).
 final class DragStrip: NSView {
     weak var scrollTarget: NSView?
-    static let height: CGFloat = 20  // app.js STRIP
+    static let height: CGFloat = 20  // the page has it as window.AskStrip (app.js STRIP)
 
     override var mouseDownCanMoveWindow: Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
@@ -143,7 +151,12 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 
 /// Serves ask://app/<file> from the bundle's web folder and ask://image/<id> from the image store.
 final class AskSchemeHandler: NSObject, WKURLSchemeHandler {
-    private let webRoot = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true).standardizedFileURL
+    /// Unit tests point this at the page's files in the source folder (they run without the app's bundle).
+    nonisolated(unsafe) static var testWebRoot: URL?
+    private let webRoot = (AskSchemeHandler.testWebRoot
+        ?? Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)).standardizedFileURL
+    /// The store whose pictures are served (the shared one unless told otherwise).
+    var store: Store?
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, let host = url.host else {
@@ -156,9 +169,9 @@ final class AskSchemeHandler: NSObject, WKURLSchemeHandler {
             if candidate.path.hasPrefix(webRoot.path + "/") { fileURL = candidate }
         } else if host == "image" {
             let name = (path as NSString).lastPathComponent
-            if !name.contains("/") && !name.hasPrefix(".") { fileURL = Store.shared.imageURL(name) }
+            if !name.contains("/") && !name.hasPrefix(".") { fileURL = (store ?? .shared).imageURL(name) }
         }
-        guard let fileURL, let data = try? Data(contentsOf: fileURL) else {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
         let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"

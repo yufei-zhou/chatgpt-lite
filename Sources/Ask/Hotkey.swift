@@ -224,14 +224,19 @@ enum HotkeyConflicts {
 final class HotkeyRecorder {
     /// What the field shows changed.
     var onChange: (() -> Void)?
-    /// Recording started or stopped, or a new shortcut was saved: the registered shortcut has to follow.
-    var onApply: (() -> Void)?
-    /// Tries a newly recorded shortcut with the system: false if it can't be had (another app holds it). Set by the
-    /// app; a shortcut is saved only once it works, so a refused one never replaces the one in use.
+    /// Makes a shortcut the one that opens the window: false if the system won't have it (another app holds it),
+    /// and then whatever opened the window before still does. Set by the app. A recorded shortcut, a reset and the
+    /// end of a recording all go through it, once each, and a shortcut is saved only after it returned true.
     var register: ((Hotkey) -> Bool)?
-    /// The shortcut in use could not be registered (when the app started, or after a change elsewhere).
+    /// A recording starts: the shortcut in use is let go, so that its own keys can be recorded.
+    var suspend: (() -> Void)?
+    /// The shortcut in use could not be registered (when the app started, or when it could not be had back).
     var activeFailed = false { didSet { if activeFailed != oldValue { onChange?() } } }
     static let takenMessage = "Another app is using this shortcut. Choose another."
+    /// How long a refused shortcut stays in the field with its reason.
+    var refusalShown: TimeInterval = 5
+    /// What is known against a shortcut. Tests stand in for this Mac's own shortcuts.
+    var conflicts: (Hotkey) -> [HotkeyConflict] = { HotkeyConflicts.check($0) }
 
     private(set) var recording = false
     private var held: NSEvent.ModifierFlags = []
@@ -264,13 +269,29 @@ final class HotkeyRecorder {
             guard let self else { return event }
             return self.handle(event)
         }
-        onApply?()
+        suspend?()
         onChange?()
     }
 
+    /// Ends a recording with nothing recorded (Esc, a click, the page going away): the shortcut in use opens the
+    /// window again.
     func stop() {
-        guard recording else { return }
+        guard endRecording() else { return }
+        resume()
+        onChange?()
+    }
+
+    /// Back to the shortcut the app comes with.
+    func reset() { apply(.default) }
+
+    /// A shortcut was recorded.
+    func commit(_ hotkey: Hotkey) { apply(hotkey) }
+
+    /// Leaves the recording state. True if there was a recording: the shortcut in use has been let go then.
+    private func endRecording() -> Bool {
         finishWork?.cancel()
+        finishWork = nil
+        guard recording else { return false }
         modifierDown = nil
         modifierTap = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -278,16 +299,48 @@ final class HotkeyRecorder {
         recording = false
         pending = nil
         held = []
-        onApply?()
-        onChange?()
+        return true
     }
 
-    func reset() {
-        stop()
+    /// The saved shortcut opens the window again, after a recording let it go.
+    private func resume() {
+        activeFailed = !(register?(Settings.hotkey) ?? true)
+    }
+
+    /// The one way the shortcut changes, recorded or reset: checked, then tried with the system, and saved only
+    /// once the system has it. Anything else leaves the saved shortcut as it was, and in use.
+    private func apply(_ hotkey: Hotkey) {
+        let wasRecording = endRecording()
+        let current = Settings.hotkey
         refused = nil
-        Settings.hotkey = .default
-        onApply?()
-        onChange?()
+        defer { onChange?() }
+        // In use already, and working: nothing to ask the system for.
+        if hotkey == current, !wasRecording, !activeFailed { return }
+        var found = conflicts(hotkey)
+        var tried = false
+        if !found.contains(where: { $0.level == .error }), let register {
+            tried = true
+            if !register(hotkey) { found = [HotkeyConflict(level: .error, message: Self.takenMessage)] }
+        }
+        guard found.contains(where: { $0.level == .error }) else {
+            Settings.hotkey = hotkey
+            activeFailed = false
+            return
+        }
+        // Refused, which leaves whatever was registered as it was. After a recording nothing is, so the shortcut
+        // in use is registered again (not a second time, if it was the one just refused).
+        if wasRecording {
+            if tried, hotkey == current { activeFailed = true } else { resume() }
+        }
+        refused = (hotkey, found)
+        // Show why for a moment, then go back to the shortcut that is really in use.
+        DispatchQueue.main.asyncAfter(deadline: .now() + refusalShown) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.refused?.hotkey == hotkey, !self.recording else { return }
+                self.refused = nil
+                self.onChange?()
+            }
+        }
     }
 
     /// Returns nil for events the recorder used up.
@@ -341,34 +394,11 @@ final class HotkeyRecorder {
         return nil
     }
 
-    func commit(_ hotkey: Hotkey) {
-        finishWork?.cancel()
-        var found = HotkeyConflicts.check(hotkey)
-        if !found.contains(where: { $0.level == .error }), let register, !register(hotkey) {
-            found = [HotkeyConflict(level: .error, message: Self.takenMessage)]
-        }
-        if found.contains(where: { $0.level == .error }) {
-            refused = (hotkey, found)
-            // Show why for a moment, then go back to the shortcut that is really in use.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.refused?.hotkey == hotkey, !self.recording else { return }
-                    self.refused = nil
-                    self.onChange?()
-                }
-            }
-        } else {
-            refused = nil
-            Settings.hotkey = hotkey
-        }
-        stop()
-    }
-
     /// What the settings page shows: the field's keys, notes under it, and the reset button.
     func state() -> [String: Any] {
         let current = Settings.hotkey
         let shown: Hotkey? = recording ? pending : (refused?.hotkey ?? current)
-        var conflicts = recording ? [] : (refused?.conflicts ?? HotkeyConflicts.check(current))
+        var conflicts = recording ? [] : (refused?.conflicts ?? self.conflicts(current))
         if !recording, refused == nil, activeFailed { conflicts.insert(HotkeyConflict(level: .error, message: Self.takenMessage), at: 0) }
         var caps: Any = NSNull()
         if let shown {

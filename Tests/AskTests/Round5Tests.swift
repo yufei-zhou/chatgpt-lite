@@ -5,19 +5,34 @@ import XCTest
 
 /// Answers every request in the process from a list of prepared replies; nothing leaves the Mac.
 final class StandIn: URLProtocol {
-    struct Reply { var status = 200; var body: Data }
+    /// `delay`: how long the service takes to answer; `.infinity` for a reply that never comes (the request waits
+    /// until it is cancelled).
+    /// `open`: the reply's events arrive and then the connection stays open, as while an answer is still being written.
+    struct Reply { var status = 200; var body: Data; var delay: TimeInterval = 0; var open = false }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var replies: [Reply] = []
     nonisolated(unsafe) private static var bodies: [[String: Any]] = []
+    nonisolated(unsafe) private static var addresses: [URL] = []
+    nonisolated(unsafe) private static var dropped = 0
+    private var stopped = false
+    private var delivered = false
 
     static func install() {
         Transport.testProtocols = [StandIn.self]
         reset()
     }
-    static func reset() { lock.lock(); replies = []; bodies = []; lock.unlock() }
+    static func reset() { lock.lock(); replies = []; bodies = []; addresses = []; dropped = 0; lock.unlock() }
     static func queue(_ r: Reply) { lock.lock(); replies.append(r); lock.unlock() }
-    static func queue(events: [Any], status: Int = 200) { queue(Reply(status: status, body: sse(events))) }
+    static func queue(events: [Any], status: Int = 200, delay: TimeInterval = 0, open: Bool = false) {
+        queue(Reply(status: status, body: sse(events), delay: delay, open: open))
+    }
+    /// The next request is never answered.
+    static func hold() { queue(Reply(body: Data(), delay: .infinity)) }
     static var requests: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return bodies }
+    /// Where each request went, in the order of `requests`.
+    static var urls: [URL] { lock.lock(); defer { lock.unlock() }; return addresses }
+    /// Requests given up by the app before their reply was due.
+    static var cancelled: Int { lock.lock(); defer { lock.unlock() }; return dropped }
 
     static func sse(_ events: [Any]) -> Data {
         var d = Data()
@@ -42,36 +57,63 @@ final class StandIn: URLProtocol {
         }
         Self.lock.lock()
         Self.bodies.append((try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+        Self.addresses.append(request.url!)
         let reply = Self.replies.isEmpty ? Reply(status: 500, body: Data(#"{"error":{"message":"no reply queued"}}"#.utf8)) : Self.replies.removeFirst()
         Self.lock.unlock()
+        if reply.delay == .infinity { return }
+        if reply.delay > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) { [self] in deliver(reply) }
+        } else {
+            deliver(reply)
+        }
+    }
+
+    private func deliver(_ reply: Reply) {
+        Self.lock.lock()
+        let gone = stopped
+        if !gone { delivered = true }
+        Self.lock.unlock()
+        if gone { return }
         let resp = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
                                    headerFields: ["Content-Type": reply.status == 200 ? "text/event-stream" : "application/json"])!
         client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: reply.body)
-        client?.urlProtocolDidFinishLoading(self)
+        if !reply.open { client?.urlProtocolDidFinishLoading(self) }
     }
-    override func stopLoading() {}
+
+    override func stopLoading() {
+        Self.lock.lock()
+        if !stopped { stopped = true; if !delivered { Self.dropped += 1 } }
+        Self.lock.unlock()
+    }
 }
 
 /// Collects what the window would be told, and so what it would show.
 @MainActor
 final class Recorder: ChatSessionDelegate {
     var shown: [UUID: String] = [:]
+    /// The sources the page would have under each answer: added as they are cited, and set afresh when the answer
+    /// finishes (as the page takes them from the finished turn).
+    var cites: [UUID: [Citation]] = [:]
+    /// Everything that was on screen for a turn at some point while it was written.
+    var seen: [UUID: [String]] = [:]
     var finished: [(turn: Turn, restored: Bool)] = []
     var returned: [(text: String, images: [ImageRef])] = []
     var loads = 0
     func session(didLoad conversation: Conversation) {
         loads += 1
-        for t in conversation.turns { shown[t.id] = t.answer }
+        for t in conversation.turns { shown[t.id] = t.answer; cites[t.id] = t.citations }
     }
-    func session(didStart turn: Turn, replacing: Bool) { shown[turn.id] = "" }
-    func session(turn: UUID, didAppend delta: String) { shown[turn, default: ""] += delta }
-    func session(turn: UUID, didRewrite text: String) { shown[turn] = text }
+    func session(didStart turn: Turn, replacing: Bool) { shown[turn.id] = ""; cites[turn.id] = []; seen[turn.id] = [] }
+    func session(turn: UUID, didAppend delta: String) { shown[turn, default: ""] += delta; seen[turn, default: []].append(shown[turn]!) }
+    func session(turn: UUID, didRewrite text: String) { shown[turn] = text; seen[turn, default: []].append(text) }
     func session(turn: UUID, searching: Bool) {}
-    func session(turn: UUID, didCite citation: Citation) {}
-    func session(didFinish turn: Turn, restored: Bool) {
+    func session(turn: UUID, didCite citation: Citation) { cites[turn, default: []].append(citation) }
+    func session(turnStartedOver turn: UUID) { shown[turn] = ""; cites[turn] = []; seen[turn, default: []].append("") }
+    func session(didFinish turn: Turn, restored: Bool, passing: Bool) {
         finished.append((turn, restored))
         if restored { shown[turn.id] = turn.answer }
+        cites[turn.id] = turn.citations
     }
     func sessionKeyRejected(_ provider: Provider) {}
     func sessionReturnEdit(text: String, images: [ImageRef]) { returned.append((text, images)) }
@@ -104,8 +146,9 @@ enum Answer {
 struct StreamCase {
     let id: String, provider: Provider, action: String
     let events: [Any], repeatUpTo: Int, then: [Any]
-    static func all() throws -> [String: StreamCase] {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/stream-cases.json")
+    /// `file`: "stream-cases" (the 13 of the fifth review) or "edge-cases" (the 14 of the sixth).
+    static func all(_ file: String = "stream-cases") throws -> [String: StreamCase] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/\(file).json")
         let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         var out: [String: StreamCase] = [:]
         for c in obj["cases"] as! [[String: Any]] {
@@ -367,7 +410,8 @@ final class StoreFailureTests: XCTestCase {
     }
 
     private func oldImage() -> ImageRef {
-        let ref = store.saveImage(Data("png".utf8), mime: "image/png", width: 1, height: 1)!
+        // A real picture: "can be sent" means the file holds one (round 7, D6), not only that it is not empty.
+        let ref = store.saveImage(Bench.png(), mime: "image/png", width: 24, height: 24)!
         try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-180)], ofItemAtPath: store.imageURL(ref.id).path)
         return ref
     }
@@ -395,24 +439,40 @@ final class StoreFailureTests: XCTestCase {
         var a = conversation("Original with image", images: [img])
         store.save(a)
         store.flush()
-        try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.conversationsDir.path)
+        // Only this chat's file refuses to be replaced (it is locked); others can be saved beside it. Every save,
+        // hide and quit tries it again, so the refusal has to last for the update to stay unwritten.
+        try? fm.setAttributes([.immutable: true], ofItemAtPath: file(a.id).path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: file(a.id).path) }
         a.title = "Edited text only"
         a.turns[0].images = []
         store.save(a)
-        store.flush()
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.conversationsDir.path)
+        XCTAssertFalse(store.flush(), "the flush says that not everything is on disk")
         store.save(conversation("B"))
         store.sweepImages(attached: [])
         store.flush()
+        XCTAssertEqual(store.failed, [a.id])
         XCTAssertTrue(fm.fileExists(atPath: store.imageURL(img.id).path), "the saved version still uses the image")
         let reread = Store(root: dir)
         let listed = reread.index.first { $0.id == a.id }
         let onDisk = reread.conversation(a.id)
+        XCTAssertEqual(onDisk?.title, "Original with image")
         XCTAssertEqual(listed?.title, onDisk?.title, "listing and file agree")
         XCTAssertEqual(listed?.images ?? [], onDisk?.turns.flatMap { $0.images.map(\.id) } ?? [])
+        XCTAssertTrue(reread.index.contains { $0.title == "B" })
         if let t = onDisk?.turns.first, !t.images.isEmpty {
             XCTAssertNotNil(reread.imageData(t.images[0]), "a follow-up can still send the image")
         }
+
+        // Once the file can be replaced, the next flush writes the update, and only then is the image nobody's.
+        try? fm.setAttributes([.immutable: false], ofItemAtPath: file(a.id).path)
+        XCTAssertTrue(store.flush())
+        XCTAssertTrue(store.failed.isEmpty)
+        store.sweepImages(attached: [])
+        store.flush()
+        let later = Store(root: dir)
+        XCTAssertEqual(later.conversation(a.id)?.title, "Edited text only")
+        XCTAssertEqual(later.index.first { $0.id == a.id }?.title, "Edited text only")
+        XCTAssertFalse(fm.fileExists(atPath: store.imageURL(img.id).path))
     }
 
     /// A conversation file that can't be moved away stays listed, and its images stay too.
@@ -609,7 +669,8 @@ final class StoreRecoveryTests: XCTestCase {
     }
     private func file(_ id: UUID) -> URL { store.conversationsDir.appendingPathComponent(id.uuidString + ".json") }
     private func oldImage() -> ImageRef {
-        let ref = store.saveImage(Data("png".utf8), mime: "image/png", width: 1, height: 1)!
+        // A real picture: "can be sent" means the file holds one (round 7, D6), not only that it is not empty.
+        let ref = store.saveImage(Bench.png(), mime: "image/png", width: 24, height: 24)!
         try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-180)], ofItemAtPath: store.imageURL(ref.id).path)
         return ref
     }
@@ -811,7 +872,11 @@ final class Round5SmallTests: XCTestCase {
         XCTAssertEqual(Store.preview("彩虹是阳光在雨滴中**折射、反射再折射**形成的，*斜体*也行。"), "彩虹是阳光在雨滴中折射、反射再折射形成的，斜体也行。")
         XCTAssertEqual(Store.preview("Use __init__ and ***very*** _quiet_ words"), "Use init and very quiet words")
         XCTAssertEqual(Store.preview("📕 跳转到 [官方手册](https://site.example.com/guide) 了解详情。"), "📕 跳转到 官方手册 了解详情。")
-        XCTAssertEqual(Store.preview("It rose ([example.com](https://example.com/a)). **Bold** and _em_."), "It rose . Bold and em.")
+        // Round 7 (D7): a link in brackets is a source only when the answer cites its address. Until then every
+        // link in half-width brackets was taken for one and left out.
+        XCTAssertEqual(Store.preview("It rose ([example.com](https://example.com/a)). **Bold** and _em_."), "It rose (example.com). Bold and em.")
+        XCTAssertEqual(Store.preview("It rose ([example.com](https://example.com/a)). **Bold** and _em_.", sources: ["https://example.com/a"]),
+                       "It rose. Bold and em.")
         XCTAssertEqual(Store.preview(#"\(\mathbf{a}\cdot\mathbf{b}\)"#), "a·b")
         XCTAssertEqual(Store.preview(#"$\frac{1}{2}$ of $x$"#), "1/2 of x")
     }

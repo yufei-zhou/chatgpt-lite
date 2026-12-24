@@ -53,6 +53,19 @@ final class DebugHooks {
             c.composer.text = cmd["value"] as? String ?? ""
         case "image":
             if let p = cmd["path"] as? String, let d = try? Data(contentsOf: URL(fileURLWithPath: p)) { c.composer.addImages(from: [d]) }
+        case "images":
+            // Several pictures in one import, as one paste or drop brings them (some of them may not be pictures).
+            c.composer.addImages(from: (cmd["paths"] as? [String] ?? []).compactMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) })
+        case "removeImage":
+            // What the remove button of the picture at "index" does.
+            let i = cmd["index"] as? Int ?? 0
+            if c.composer.images.indices.contains(i) { c.composer.removeImage(c.composer.images[i]) }
+        case "undo", "redo":
+            // The Edit menu's Undo and Redo, starting where the menu's action starts: at whatever has the keyboard
+            // in this window, and on up from there. (The menu itself sends them to the key window, which a window
+            // under test never is.)
+            done(["taken": c.panel.firstResponder?.tryToPerform(Selector((op + ":")), with: nil) ?? false])
+            return
         case "submit":
             c.composer.onSubmit?()
         case "new":
@@ -186,10 +199,30 @@ final class DebugHooks {
         case "searchDelay":
             Store.shared.debugSearchDelay = cmd["seconds"] as? Double ?? 0
         case "quit":
-            // The real quit path (applicationWillTerminate), a moment after answering.
+            // The real quit path (applicationShouldTerminate, applicationWillTerminate), a moment after answering.
+            // "answers": what the question about unsaved work is answered with, in turn ("again", "stay", "quit").
+            AppDelegate.scriptedQuitAnswers = (cmd["answers"] as? [String] ?? []).map {
+                $0 == "again" ? .tryAgain : $0 == "stay" ? .stay : .quit
+            }
+            // "wait": only the answers are set, for a quit that is asked for from outside (an install script).
+            if cmd["wait"] as? Bool == true { done(["waiting": true]); return }
             done(["quitting": true])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { NSApp.terminate(nil) }
             return
+        case "quitAlert":
+            // The question a quit asks, drawn into a picture without ever being on screen (so as a window that is
+            // not the active one). The window's frame view is what draws all of it: the content view alone leaves
+            // out the words and the buttons.
+            let alert = AppDelegate.quitAlert(cmd["what"] as? String ?? "your draft")
+            if cmd["dark"] as? Bool == true { alert.window.appearance = NSAppearance(named: .darkAqua) }
+            alert.layout()
+            if let content = alert.window.contentView, let path = cmd["path"] as? String {
+                let view = content.superview ?? content
+                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+            }
         case "click":
             // A press and release of the mouse button at a point of the window (from its top left), delivered
             // straight to the panel as a real click is; never posted system-wide, and the pointer stays put.

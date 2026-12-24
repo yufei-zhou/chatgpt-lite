@@ -2,12 +2,25 @@ import Foundation
 
 /// Streams one Responses API request (SSE) and reports events. Cancel the task to stop; that closes the connection.
 enum StreamEvent {
+    /// Which message of the answer an event is about: by the message's id, by its place in the response's output,
+    /// or both. Either may be missing from an event; nothing is put in its place here.
+    struct Place: Equatable {
+        var id: String?
+        var index: Int?
+        init(id: String? = nil, index: Int? = nil) {
+            self.id = id?.isEmpty == false ? id : nil
+            self.index = index
+        }
+    }
     case created(id: String)
-    case itemAdded(index: Int, item: JSONValue)
-    case textDelta(itemId: String, delta: String)
-    case itemDone(index: Int, item: JSONValue)
+    case itemAdded(index: Int?, item: JSONValue)
+    /// `part`: which of the message's content parts the text belongs to.
+    case textDelta(at: Place, part: Int, delta: String)
+    /// A content part's whole text, said once it is complete, with the sources it names.
+    case textDone(at: Place, part: Int, text: String, annotations: [JSONValue])
+    case itemDone(index: Int?, item: JSONValue)
     case searching(Bool)
-    case annotation(itemId: String, annotation: JSONValue)
+    case annotation(at: Place, annotation: JSONValue)
     /// Terminal: completed, incomplete or failed; carries the response object.
     case finished(response: JSONValue)
     case error(message: String, code: String?)
@@ -73,21 +86,35 @@ enum OpenAIClient {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
             let ev = JSONValue(any: obj)
+            let place = StreamEvent.Place(id: ev["item_id"]?.string, index: ev["output_index"]?.int)
             switch type {
             case "response.created":
                 await onEvent(.created(id: ev["response"]?["id"]?.string ?? ""))
             case "response.output_item.added":
-                await onEvent(.itemAdded(index: ev["output_index"]?.int ?? 0, item: ev["item"] ?? .null))
+                await onEvent(.itemAdded(index: ev["output_index"]?.int, item: ev["item"] ?? .null))
             case "response.output_text.delta", "response.refusal.delta":
-                await onEvent(.textDelta(itemId: ev["item_id"]?.string ?? "", delta: ev["delta"]?.string ?? ""))
+                await onEvent(.textDelta(at: place, part: ev["content_index"]?.int ?? 0, delta: ev["delta"]?.string ?? ""))
+            case "response.output_text.done", "response.refusal.done":
+                if let text = ev["text"]?.string ?? ev["refusal"]?.string {
+                    await onEvent(.textDone(at: place, part: ev["content_index"]?.int ?? 0, text: text, annotations: []))
+                }
+            case "response.content_part.done":
+                // The finished part of a message: its whole text once more, and the only word of it when the
+                // events before went missing.
+                let part = ev["part"]
+                let text = part?["type"]?.string == "output_text" ? part?["text"]?.string
+                    : part?["type"]?.string == "refusal" ? part?["refusal"]?.string : nil
+                if let text {
+                    await onEvent(.textDone(at: place, part: ev["content_index"]?.int ?? 0, text: text, annotations: part?["annotations"]?.array ?? []))
+                }
             case "response.output_item.done":
-                await onEvent(.itemDone(index: ev["output_index"]?.int ?? 0, item: ev["item"] ?? .null))
+                await onEvent(.itemDone(index: ev["output_index"]?.int, item: ev["item"] ?? .null))
             case "response.web_search_call.in_progress", "response.web_search_call.searching":
                 await onEvent(.searching(true))
             case "response.web_search_call.completed":
                 await onEvent(.searching(false))
             case "response.output_text.annotation.added":
-                await onEvent(.annotation(itemId: ev["item_id"]?.string ?? "", annotation: ev["annotation"] ?? .null))
+                await onEvent(.annotation(at: place, annotation: ev["annotation"] ?? .null))
             case "response.completed", "response.incomplete", "response.failed":
                 sawTerminal = true
                 await onEvent(.finished(response: ev["response"] ?? .null))

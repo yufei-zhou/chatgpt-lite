@@ -4,32 +4,73 @@ import Carbon.HIToolbox
 /// Single-press shortcuts (F18, ⌥Space) are registered with the system, so the key doesn't reach other apps.
 /// No permission needed.
 final class CarbonHotkey {
-    private var ref: EventHotKeyRef?
-    private var handler: EventHandlerRef?
+    /// The system's part: registering a shortcut under an id, and letting it go. Tests stand in for it.
+    struct System {
+        /// Nil when the system refuses the shortcut.
+        var register: (_ hotkey: Hotkey, _ id: UInt32) -> AnyObject?
+        var unregister: (_ registration: AnyObject) -> Void
+
+        /// Takes every shortcut as registered and registers none: for test launches, which must not take a key
+        /// away from the rest of the Mac.
+        static let pretend = System(register: { _, _ in NSObject() }, unregister: { _ in })
+    }
+    private final class Registration {
+        let ref: EventHotKeyRef
+        init(_ ref: EventHotKeyRef) { self.ref = ref }
+    }
+
     var onPress: (() -> Void)?
+    private var system: System?
+    private var held: (hotkey: Hotkey, registration: AnyObject)?
+    private var lastId: UInt32 = 0
+    private var handler: EventHandlerRef?
     private static let signature: OSType = 0x4153_4B21 // "ASK!"
 
+    init(system: System? = nil) { self.system = system }
+
+    /// False when the system refuses the shortcut; the one registered until now stays registered then.
     @discardableResult
     func register(_ hotkey: Hotkey) -> Bool {
-        unregister()
-        if handler == nil {
-            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
-                guard let userData else { return noErr }
-                let me = Unmanaged<CarbonHotkey>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async { me.onPress?() }
-                return noErr
-            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        }
-        let status = RegisterEventHotKey(UInt32(hotkey.keyCode), hotkey.carbonModifiers, EventHotKeyID(signature: Self.signature, id: 1),
-                                         GetApplicationEventTarget(), 0, &ref)
-        if status != noErr { NSLog("ChatGPT Lite: RegisterEventHotKey(\(hotkey.display)) failed: \(status)") }
-        return status == noErr
+        // The same keys again: the system refuses a second registration, even to the app that holds the first.
+        if let held, held.hotkey.keyCode == hotkey.keyCode, held.hotkey.carbonModifiers == hotkey.carbonModifiers { return true }
+        let system = system ?? carbon()
+        lastId += 1
+        guard let registration = system.register(hotkey, lastId) else { return false }
+        // The new one is had before the old one is let go, so a refusal never leaves the app without a shortcut.
+        if let held { system.unregister(held.registration) }
+        held = (hotkey, registration)
+        return true
     }
 
     func unregister() {
-        if let ref { UnregisterEventHotKey(ref) }
-        ref = nil
+        if let held { (system ?? carbon()).unregister(held.registration) }
+        held = nil
+    }
+
+    private func carbon() -> System {
+        let made = System(
+            register: { [unowned self] hotkey, id in
+                if self.handler == nil {
+                    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+                    InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+                        guard let userData else { return noErr }
+                        let me = Unmanaged<CarbonHotkey>.fromOpaque(userData).takeUnretainedValue()
+                        DispatchQueue.main.async { me.onPress?() }
+                        return noErr
+                    }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &self.handler)
+                }
+                var ref: EventHotKeyRef?
+                let status = RegisterEventHotKey(UInt32(hotkey.keyCode), hotkey.carbonModifiers, EventHotKeyID(signature: Self.signature, id: id),
+                                                 GetApplicationEventTarget(), 0, &ref)
+                if status != noErr { NSLog("ChatGPT Lite: RegisterEventHotKey(\(hotkey.display)) failed: \(status)") }
+                guard status == noErr, let ref else { return nil }
+                return Registration(ref)
+            },
+            unregister: { registration in
+                if let registration = registration as? Registration { UnregisterEventHotKey(registration.ref) }
+            })
+        system = made
+        return made
     }
 }
 

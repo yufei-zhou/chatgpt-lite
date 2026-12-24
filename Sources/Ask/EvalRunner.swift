@@ -102,12 +102,13 @@ enum EvalRunner {
                     switch ev {
                     case .itemAdded(_, let item):
                         if item["type"]?.string == "message", let id = item["id"]?.string { phases[id] = item["phase"]?.string ?? "final_answer" }
-                    case .textDelta(let id, var d):
+                    case .textDelta(let at, _, var d):
+                        let id = at.id ?? ""
                         guard phases[id] != "commentary" else { return }
                         if !answerItems.contains(id) { if !answerItems.isEmpty { d = "\n\n" + d }; answerItems.insert(id) }
                         answer += d
                     case .itemDone(let idx, let item):
-                        done[idx] = item
+                        done[idx ?? done.count] = item
                         if item["type"]?.string == "web_search_call", let q = item["action"]?["query"]?.string { searches.append(q) }
                     case .annotation(_, let a):
                         if let u = a["url"]?.string { cites.append(["url": u, "title": a["title"]?.string ?? ""]) }

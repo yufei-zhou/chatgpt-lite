@@ -5,7 +5,10 @@ import AppKit
 final class ComposerView: NSView, NSTextViewDelegate {
     enum Mode { case chat, search, key }
 
-    var mode: Mode = .chat { didSet { modeChanged(from: oldValue) } }
+    var mode: Mode = .chat {
+        willSet { if newValue != mode { modeWillChange() } }
+        didSet { modeChanged(from: oldValue) }
+    }
     var onSubmit: (() -> Void)?
     var onChange: (() -> Void)?
     /// The text being composed with an input method changed: only the height may need to follow.
@@ -26,12 +29,31 @@ final class ComposerView: NSView, NSTextViewDelegate {
     }
 
     private(set) var images: [ImageRef] = []
+    /// Where attached images are kept (tests give a folder of their own).
+    var store: Store = .shared
     let textView: ComposerTextView
     private let scroll = NSScrollView()
     private let keyField = NSSecureTextField()
     private let strip = ThumbStrip()
     private let pill = ProviderPill()
     private var thumbs: [ThumbView] = []
+    /// Something could not be written to disk (the question being written, a chat): a mark in the bar's left margin,
+    /// beside the first line, until it has been. The page says what, under the last answer; with a new chat the
+    /// bar is all there is of the window.
+    var unsaved = false {
+        didSet {
+            guard unsaved != oldValue else { return }
+            unsavedMark.isHidden = !unsaved
+            needsLayout = true
+        }
+    }
+    private let unsavedMark = NSImageView()
+    /// The colour the page gives what went wrong.
+    private static let errorColor = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 0x7b / 255, blue: 0x72 / 255, alpha: 1)
+            : NSColor(srgbRed: 0xc4 / 255, green: 0x35 / 255, blue: 0x2b / 255, alpha: 1)
+    }
 
     static let font = NSFont.systemFont(ofSize: 15)
     private let hPad: CGFloat = 20
@@ -52,18 +74,63 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
     var placeholder: String {
         get { textView.placeholder }
-        set { textView.placeholder = newValue; textView.needsDisplay = true }
+        set {
+            textView.placeholder = newValue
+            // The placeholder is drawn by hand, so a screen reader is told what the empty box is for ("Search").
+            textView.setAccessibilityPlaceholderValue(newValue)
+            textView.needsDisplay = true
+        }
     }
 
     var text: String {
         get { mode == .key ? keyField.stringValue : textView.string }
         set {
             if mode == .key { keyField.stringValue = newValue } else {
+                textView.breakUndoCoalescing()
                 textView.string = newValue
                 textView.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
                 textView.needsDisplay = true
+                // Text put in the box from outside is other writing than what was typed there: nothing typed before
+                // is undone into it. The one exception is the question coming back, unchanged, from behind a search
+                // or a request for a key, which keeps its own history.
+                if mode == .search {
+                    searchUndo.removeAllActions()
+                } else {
+                    if questionBehind != newValue { chatUndo.removeAllActions() }
+                    questionBehind = nil
+                }
             }
             onChange?()
+        }
+    }
+
+    // MARK: Undo
+
+    /// What ⌘Z takes back belongs to the writing it was typed in. One text view shows the question being written
+    /// and, in the history, the search; with one undo history between them, ⌘Z after a search took as many
+    /// characters off the start of the question as the search had had (and ⇧⌘Z put the search words in front of
+    /// it). Each has its own, and a search starts with none.
+    private let chatUndo = UndoManager()
+    private let searchUndo = UndoManager()
+    /// The question as the text view held it when the box was lent to something else: its undo history is good
+    /// for exactly this text. Nil when there is no such history to keep (or a word was still being composed).
+    private var questionBehind: String?
+
+    func undoManager(for view: NSTextView) -> UndoManager? { mode == .search ? searchUndo : chatUndo }
+
+    /// The box is about to hold something else: the run of typing in progress ends with the writing it belongs to,
+    /// and a word still being composed with an input method is given up (the caller has taken the text without it).
+    private func modeWillChange() {
+        textView.breakUndoCoalescing()
+        let composing = textView.hasMarkedText()
+        if composing {
+            textView.inputContext?.discardMarkedText()
+            textView.unmarkText()
+        }
+        switch mode {
+        case .chat: questionBehind = composing ? nil : textView.string
+        case .search: searchUndo.removeAllActions()
+        case .key: break
         }
     }
 
@@ -124,6 +191,15 @@ final class ComposerView: NSView, NSTextViewDelegate {
         addSubview(strip)
         pill.onClick = { [weak self] in self?.onProviderToggle?() }
         addSubview(pill)
+        unsavedMark.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Not saved yet")
+        unsavedMark.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        unsavedMark.contentTintColor = Self.errorColor
+        unsavedMark.imageScaling = .scaleNone
+        unsavedMark.toolTip = "Not saved yet"
+        unsavedMark.setAccessibilityLabel("Not saved yet")
+        unsavedMark.isHidden = true
+        addSubview(unsavedMark)
+        textView.setAccessibilityPlaceholderValue(textView.placeholder)
         updateColors()
     }
 
@@ -207,6 +283,10 @@ final class ComposerView: NSView, NSTextViewDelegate {
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         keyField.frame = NSRect(x: hPad, y: topPad - 1, width: tw, height: lineHeight + 2)
+        // In the middle of the left margin, level with the first line.
+        let markSide: CGFloat = 14
+        unsavedMark.frame = NSRect(x: round((hPad - markSide) / 2), y: (mode == .key ? topPad : textY) + round((lineHeight - markSide) / 2),
+                                   width: markSide, height: markSide)
         // In the middle of the text's part of the bar (below any thumbnails), however many lines it has.
         let ps = ProviderPill.size
         let middle = (textY - topPad + bounds.height) / 2
@@ -236,6 +316,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
             "marked": textView.hasMarkedText(),
             "lines": lines,
             "pill": NSStringFromRect(pill.frame),
+            "unsavedMark": unsavedMark.isHidden ? "" : NSStringFromRect(unsavedMark.frame),
             "preferred": preferredHeight(),
         ]
     }
@@ -333,20 +414,24 @@ final class ComposerView: NSView, NSTextViewDelegate {
         rebuildThumbs()
     }
 
+    /// Attaches what was pasted or dropped. If none of it can be read, nothing is attached and the sound says so.
+    /// If some of it can't, each of those keeps its place among the others as a picture that can't be read (there
+    /// is no file behind it), again with the sound: the thumbnails show which one failed, and the question waits,
+    /// as it does for any attachment that can't be read, until that one is taken off or the right file is brought.
     func addImages(from datas: [Data]) {
-        var added = false
-        for d in datas {
+        let read: [ImageRef?] = datas.map { d in
             guard let r = ImageProcessing.process(d),
-                  let ref = Store.shared.saveImage(r.data, mime: r.mime, width: r.width, height: r.height) else { continue }
-            images.append(ref)
-            added = true
+                  let ref = store.saveImage(r.data, mime: r.mime, width: r.width, height: r.height) else { return nil }
+            return ref
         }
-        if added {
-            rebuildThumbs()
-            onChange?()
-        } else if !datas.isEmpty {
-            NSSound.beep()
+        guard read.contains(where: { $0 != nil }) else {
+            if !datas.isEmpty { Feedback.beep() }
+            return
         }
+        images += read.map { $0 ?? ImageRef(id: UUID().uuidString + ".png", mime: "image/png", width: 0, height: 0) }
+        if read.contains(where: { $0 == nil }) { Feedback.beep() }
+        rebuildThumbs()
+        onChange?()
     }
 
     func removeImage(_ ref: ImageRef) {
@@ -355,11 +440,18 @@ final class ComposerView: NSView, NSTextViewDelegate {
         onChange?()
     }
 
+    /// Attachments that can't be sent just now: the file is gone, or does not hold a picture. A question is not
+    /// sent while there is one.
+    var missingImages: [String] { images.filter { !store.imageReadable($0) }.map(\.id) }
+
+    /// Draws the thumbnails again from their files (one that has gone missing since shows as that).
+    func refreshThumbs() { rebuildThumbs() }
+
     private func rebuildThumbs() {
         strip.hovered = nil
         thumbs.forEach { $0.removeFromSuperview() }
         thumbs = images.map { ref in
-            let t = ThumbView(ref: ref)
+            let t = ThumbView(ref: ref, url: store.imageURL(ref.id), readable: store.imageReadable(ref))
             t.onRemove = { [weak self] in self?.removeImage(ref) }
             strip.addSubview(t)
             return t
@@ -447,8 +539,12 @@ final class ThumbView: NSView {
     var onRemove: (() -> Void)?
     private let imageLayer = CALayer()
     private let close = NSButton()
+    /// Shown in place of a picture whose file can't be read.
+    private var missingMark: NSImageView?
 
-    init(ref: ImageRef) {
+    /// `readable`: whether the file holds a picture that can be sent, where that has been looked at; a file that
+    /// does not is shown as one that can't be read even if the system would draw something for it.
+    init(ref: ImageRef, url: URL? = nil, readable: Bool = true) {
         self.ref = ref
         super.init(frame: .zero)
         wantsLayer = true
@@ -461,8 +557,21 @@ final class ThumbView: NSView {
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         layer?.addSublayer(imageLayer)
-        if let img = NSImage(contentsOf: Store.shared.imageURL(ref.id)) {
+        if readable, let img = NSImage(contentsOf: url ?? Store.shared.imageURL(ref.id)) {
             imageLayer.contents = img.layerContents(forContentsScale: 2)
+        } else {
+            // The file is gone or can't be read: the thumbnail says so, and the question waits until it is taken
+            // off (the same button) or the picture is attached again.
+            imageLayer.backgroundColor = NSColor(white: 0.5, alpha: 0.16).cgColor
+            let mark = NSImageView()
+            mark.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Image can't be read")
+            mark.symbolConfiguration = .init(pointSize: 17, weight: .medium)
+            mark.contentTintColor = .systemRed
+            mark.imageScaling = .scaleNone
+            addSubview(mark)
+            missingMark = mark
+            toolTip = "This image can't be read"
+            setAccessibilityLabel("Image can't be read")
         }
 
         close.bezelStyle = .circular
@@ -485,6 +594,7 @@ final class ThumbView: NSView {
     override func layout() {
         super.layout()
         imageLayer.frame = bounds
+        missingMark?.frame = bounds
         // On the corner itself: the pointer brought to the image's top right is on the button, which covers the
         // rounded corner and a little beyond it.
         let s = Self.closeSize, o = Self.overhang

@@ -120,8 +120,13 @@ struct Turn: Codable, Identifiable {
     var model: String?
     /// Who answers this question; nil in conversations saved before Claude could be chosen (ChatGPT).
     var provider: Provider?
+    /// How many times an edit has replaced this question (nil: never). An edit being written says which version of
+    /// the question it is an edit of, so one left behind from before the question changed is not taken for one of
+    /// the question as it is now.
+    var revision: Int?
 
     var answeredBy: Provider { provider ?? .openai }
+    var questionRevision: Int { revision ?? 0 }
 
     /// Roughly how many tokens the request for this question carried: the whole conversation up to it.
     var requestTokens: Int? {
@@ -202,6 +207,9 @@ struct ConversationSummary: Codable, Identifiable {
     var images: [String]?
     /// The start of the first answer, shown under the title in the history list.
     var preview: String?
+    /// Which version of the conversation's file this was made from (its size and date, and how summaries are made).
+    /// A listing is only believed for a file that still has the same stamp; nil in memory, for versions not written yet.
+    var stamp: String?
 }
 
 /// What the user left in the composer, restored on reopen.
@@ -211,6 +219,15 @@ struct Draft: Codable, Equatable {
     var editingTurn: UUID?
     /// The conversation `editingTurn` belongs to (an edit is never restored into another one). Nil in older state.
     var conversation: UUID?
+    /// The version of the question being edited (`Turn.revision`). Once the question has been replaced, what was
+    /// written as an edit of the earlier version can't replace it any more. Nil: never edited, or older state.
+    var editingRevision: Int?
+
+    /// Whether this is an edit of `turn` as it is now.
+    func edits(_ turn: Turn?) -> Bool {
+        guard let turn, let e = editingTurn else { return false }
+        return e == turn.id && (editingRevision ?? 0) == turn.questionRevision
+    }
 }
 
 struct AppState: Codable {
@@ -219,4 +236,37 @@ struct AppState: Codable {
     var scrollY: Double = -1
     /// Who the next question goes to (the switch on the input bar); nil means ChatGPT.
     var provider: Provider?
+    /// Questions that were being written when the app last ended and whose place in the box another one had taken
+    /// by the time they could be read (see `Store.readStateAgain()`). The first comes back, with its pictures, as
+    /// soon as the box is empty; the last one left is first.
+    var held: [Draft]?
+
+    init() {}
+
+    /// A key that is not there has its default, and a service this version does not know is no service chosen:
+    /// neither costs the rest of the file. Anything else that can't be read fails the file as a whole, which is
+    /// then kept as it is rather than read in part.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        currentConversation = try c.decodeIfPresent(UUID.self, forKey: .currentConversation)
+        draft = try c.decodeIfPresent(Draft.self, forKey: .draft) ?? Draft()
+        scrollY = try c.decodeIfPresent(Double.self, forKey: .scrollY) ?? -1
+        provider = ((try? c.decodeIfPresent(String.self, forKey: .provider)) ?? nil).flatMap(Provider.init(rawValue:))
+        held = try c.decodeIfPresent([Draft].self, forKey: .held)
+    }
+
+    /// Every picture the state names: on the question being written and on those waiting behind it.
+    var imageNames: Set<String> {
+        Set(draft.images.map(\.id)).union((held ?? []).flatMap { $0.images.map(\.id) })
+    }
+
+    /// The first question waiting behind the one being written takes its place once that place is empty.
+    /// True if one did.
+    @discardableResult
+    mutating func bringHeldForward() -> Bool {
+        guard draft == Draft(), var waiting = held, !waiting.isEmpty else { return false }
+        draft = waiting.removeFirst()
+        held = waiting.isEmpty ? nil : waiting
+        return true
+    }
 }

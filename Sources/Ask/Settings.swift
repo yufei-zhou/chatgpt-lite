@@ -133,6 +133,8 @@ enum Keychain {
     }()
     private static let account = "openai"
     private static var cached: [Provider: String]?
+    /// Unit tests put made-up keys here: while it is set, nothing is read from or written to the Keychain at all.
+    nonisolated(unsafe) static var standIn: [Provider: String]?
 
     private static func environment(_ p: Provider) -> String? {
         let name: String
@@ -170,6 +172,7 @@ enum Keychain {
     /// The stored keys; nil when the Keychain gave no clear answer (access refused, an error, or an item that
     /// can't be read). An item that isn't there is a clear answer: no keys.
     private static func readStored() -> [Provider: String]? {
+        if let s = standIn { return s }
         if let c = cached { return c }
         var q = base
         q[kSecReturnData as String] = true
@@ -215,6 +218,7 @@ enum Keychain {
         // The item holds every service's key: written over without a clear reading, the others would be lost.
         guard var keys = readStored() else { return false }
         keys[p] = trimmed
+        if standIn != nil { standIn = keys; return true }
         let data = Data(encode(keys).utf8)
         let label = "ChatGPT Lite API keys"
         var status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data, kSecAttrLabel as String: label] as CFDictionary)
@@ -230,6 +234,7 @@ enum Keychain {
 
     /// Removes the stored keys (used by tests to clean up after the first-run flow).
     static func deleteKeys() {
+        if standIn != nil { standIn = [:]; return }
         SecItemDelete(base as CFDictionary)
         cached = nil
     }

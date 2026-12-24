@@ -1,0 +1,656 @@
+{
+  "scope": "本地离线容错测试，含刻意省略事件，不代表线上服务会产生这些组合。",
+  "cases": [
+    {
+      "id": "full-delta-final-citation",
+      "provider": "openai",
+      "action": "new",
+      "note": "终态里有有效引用，正文与已收增量相同",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "可查询[开放时间](https://library.example.com/hours)。"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "可查询[开放时间](https://library.example.com/hours)。",
+                    "annotations": [
+                      {
+                        "type": "url_citation",
+                        "title": "市图书馆开放时间",
+                        "url": "https://library.example.com/hours",
+                        "start_index": 5,
+                        "end_index": 9
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "prefix-delta-final-citation",
+      "provider": "openai",
+      "action": "new",
+      "note": "少收正文，应与上例呈现相同引用",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "可查"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "可查询[开放时间](https://library.example.com/hours)。",
+                    "annotations": [
+                      {
+                        "type": "url_citation",
+                        "title": "市图书馆开放时间",
+                        "url": "https://library.example.com/hours",
+                        "start_index": 5,
+                        "end_index": 9
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "full-delta-early-citation",
+      "provider": "openai",
+      "action": "new",
+      "note": "有独立引用事件的正向对照",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "可查询[开放时间](https://library.example.com/hours)。"
+        },
+        {
+          "type": "response.output_text.annotation.added",
+          "item_id": "final",
+          "annotation": {
+            "type": "url_citation",
+            "title": "市图书馆开放时间",
+            "url": "https://library.example.com/hours",
+            "start_index": 5,
+            "end_index": 9
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "可查询[开放时间](https://library.example.com/hours)。",
+                    "annotations": [
+                      {
+                        "type": "url_citation",
+                        "title": "市图书馆开放时间",
+                        "url": "https://library.example.com/hours",
+                        "start_index": 5,
+                        "end_index": 9
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "delta-only-final-search",
+      "provider": "openai",
+      "action": "new",
+      "note": "单条完成事件有引用，终态只列搜索工具",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "可查询[开放时间](https://library.example.com/hours)。"
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 1,
+          "item": {
+            "type": "message",
+            "id": "final",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "可查询[开放时间](https://library.example.com/hours)。",
+                "annotations": [
+                  {
+                    "type": "url_citation",
+                    "title": "市图书馆开放时间",
+                    "url": "https://library.example.com/hours",
+                    "start_index": 5,
+                    "end_index": 9
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "web_search_call",
+                "id": "s0",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "done-only-final-search",
+      "provider": "openai",
+      "action": "new",
+      "note": "正文只存在于逐项完成事件，终态只含工具",
+      "events": [
+        {
+          "type": "response.output_item.done",
+          "output_index": 1,
+          "item": {
+            "type": "message",
+            "id": "final",
+            "role": "assistant",
+            "phase": "final_answer",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "可查询[开放时间](https://library.example.com/hours)。",
+                "annotations": [
+                  {
+                    "type": "url_citation",
+                    "title": "市图书馆开放时间",
+                    "url": "https://library.example.com/hours",
+                    "start_index": 5,
+                    "end_index": 9
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "web_search_call",
+                "id": "s0",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment-with-missing-added",
+      "provider": "openai",
+      "action": "regenerate",
+      "note": "缺 item.added，最终明确唯一一条是进度，不能替换原回答",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "progress",
+          "delta": "临时进度说明"
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "progress",
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "临时进度说明",
+                "annotations": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "progress",
+                "role": "assistant",
+                "phase": "commentary",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "临时进度说明",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment-with-added",
+      "provider": "openai",
+      "action": "regenerate",
+      "note": "有 added 的正向对照",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "progress",
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "临时进度说明",
+                "annotations": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.delta",
+          "item_id": "progress",
+          "delta": "临时进度说明"
+        },
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "progress",
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "临时进度说明",
+                "annotations": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "progress",
+                "role": "assistant",
+                "phase": "commentary",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "临时进度说明",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "spaces-between",
+      "provider": "openai",
+      "action": "regenerate",
+      "note": "仅零宽空格，屏幕无可读文字",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "​​"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "​​",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "format-only",
+      "provider": "openai",
+      "action": "regenerate",
+      "note": "只有 Markdown 分隔线",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "---"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "---",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "final-only-search-count",
+      "provider": "openai",
+      "action": "new",
+      "note": "终态含完整搜索项，计数与有逐项完成应一致",
+      "events": [
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "web_search_call",
+                "id": "s0",
+                "status": "completed"
+              },
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "搜索后给出结论",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "full-search-count",
+      "provider": "openai",
+      "action": "new",
+      "note": "搜索计数正向对照",
+      "events": [
+        {
+          "type": "response.output_item.done",
+          "output_index": 0,
+          "item": {
+            "type": "web_search_call",
+            "id": "s0",
+            "status": "completed"
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "web_search_call",
+                "id": "s0",
+                "status": "completed"
+              },
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "搜索后给出结论",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "done-text-no-item",
+      "provider": "openai",
+      "action": "new",
+      "note": "只有 output_text.done，未收到逐项输出与终态正文",
+      "events": [
+        {
+          "type": "response.output_text.done",
+          "item_id": "final",
+          "text": "实际完成的内容"
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ann-progress",
+      "provider": "openai",
+      "action": "new",
+      "note": "只有进度消息上含有引用",
+      "events": [
+        {
+          "type": "response.output_item.added",
+          "output_index": 0,
+          "item": {
+            "type": "message",
+            "id": "progress",
+            "role": "assistant",
+            "phase": "commentary",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "临时进度说明",
+                "annotations": []
+              }
+            ]
+          }
+        },
+        {
+          "type": "response.output_text.annotation.added",
+          "item_id": "progress",
+          "annotation": {
+            "type": "url_citation",
+            "title": "市图书馆开放时间",
+            "url": "https://library.example.com/hours",
+            "start_index": 5,
+            "end_index": 9
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "progress",
+                "role": "assistant",
+                "phase": "commentary",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "临时进度说明",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "答案没有引用",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ann-changed",
+      "provider": "openai",
+      "action": "new",
+      "note": "流式片段和最终正文不一致，引用也需更新",
+      "events": [
+        {
+          "type": "response.output_text.delta",
+          "item_id": "final",
+          "delta": "可查询[开放时间](https://library.example.com/hours)。"
+        },
+        {
+          "type": "response.output_text.annotation.added",
+          "item_id": "final",
+          "annotation": {
+            "type": "url_citation",
+            "title": "市图书馆开放时间",
+            "url": "https://library.example.com/hours",
+            "start_index": 5,
+            "end_index": 9
+          }
+        },
+        {
+          "type": "response.completed",
+          "response": {
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "final",
+                "role": "assistant",
+                "phase": "final_answer",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "另一份答案没有引用",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

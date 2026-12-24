@@ -41,11 +41,8 @@ BIN="$(swift build -c "$CONFIG" "${ARCHS[@]}" --product Ask --show-bin-path)/Ask
 /usr/bin/codesign --verify --strict "$APP"
 echo "built $APP"
 
+# The installed copy is only replaced once the new one has been copied beside it and checked, and comes back if
+# the replacing fails (Tools/install-app.sh).
 if [[ "${1:-}" == "--install" ]]; then
-    DEST="$HOME/Applications/$NAME.app"
-    /bin/mkdir -p "$HOME/Applications"
-    /usr/bin/pkill -x "$NAME" 2>/dev/null && sleep 0.5 || true
-    /bin/rm -rf "$DEST"
-    /usr/bin/ditto "$APP" "$DEST"
-    echo "installed $DEST"
+    Tools/install-app.sh "$APP" "$HOME/Applications"
 fi
